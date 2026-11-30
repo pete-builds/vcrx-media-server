@@ -25,9 +25,16 @@ if [ "$#" -gt 0 ]; then
       echo "check-private: no such file: $f" >&2
       exit 2
     fi
-    # Resolved (symlinks, doubled slashes), so the screenshot rule below can
-    # tell a file inside the repository by its path there.
-    files+=("$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")")
+    # Resolved physically (symlinks, .., doubled slashes), as the kernel did
+    # for -f above, so the screenshot rule below can tell a file inside the
+    # repository by its path there. A path that does not resolve to the same
+    # file is an error, never a clean scan of something else.
+    resolved="$(cd -P "$(dirname "$f")" && pwd -P)/$(basename "$f")"
+    if ! [ "$resolved" -ef "$f" ]; then
+      echo "check-private: cannot resolve $f" >&2
+      exit 2
+    fi
+    files+=("$resolved")
   done
 else
   # New files too: a file is public the moment it is pushed, and a check run

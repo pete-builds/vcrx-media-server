@@ -40,9 +40,18 @@ printf 'url = "http://10.9.9.9/x"\n' > "$work/ok.txt"
 want 0 "1 files clean" "$check" "$work/ok.txt"
 # A relative name is read from the caller's folder, inside the repository too.
 cp "$work/addr.txt" "$repo/sub/addr.txt"
-want 1 "10.0.0.1" bash -c "cd '$repo/sub' && '$check' addr.txt"
-want 1 "10.0.0.1" bash -c "cd '$work' && '$check' addr.txt"
+# The inner shell reads its own arguments, so no path is ever parsed as code.
+# shellcheck disable=SC2016
+want 1 "10.0.0.1" bash -c 'cd "$1" && "$2" addr.txt' _ "$repo/sub" "$check"
+# shellcheck disable=SC2016
+want 1 "10.0.0.1" bash -c 'cd "$1" && "$2" addr.txt' _ "$work" "$check"
 rm "$repo/sub/addr.txt"
+# A path through a symlinked folder and .. is followed as the kernel does:
+# link/../addr.txt is the file beside the link's target, not beside the link.
+mkdir -p "$work/real/inner"
+cp "$work/addr.txt" "$work/real/addr2.txt"
+ln -s "$work/real/inner" "$work/link"
+want 1 "10.0.0.1" "$check" "$work/link/../addr2.txt"
 # A missing file is an error, never clean.
 want 2 "no such file" "$check" "$work/no-such-file.txt"
 # With no arguments, a new file not yet committed is checked too.
