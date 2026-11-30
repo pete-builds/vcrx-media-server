@@ -12,7 +12,9 @@
 # scripts/check-private_test.sh proves each of those can fail.
 set -euo pipefail
 here="$PWD"
-cd "$(git rev-parse --show-toplevel)"
+# The repository is the one this script lives in, wherever it is run from.
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+root="$(pwd -P)"
 if [ "$#" -gt 0 ]; then
   # Named files are read from where the script was run. A name that is not a
   # file is an error: grep would only warn, and the check would report clean.
@@ -23,7 +25,9 @@ if [ "$#" -gt 0 ]; then
       echo "check-private: no such file: $f" >&2
       exit 2
     fi
-    files+=("$f")
+    # Resolved (symlinks, doubled slashes), so the screenshot rule below can
+    # tell a file inside the repository by its path there.
+    files+=("$(cd "$(dirname "$f")" && pwd -P)/$(basename "$f")")
   done
 else
   # New files too: a file is public the moment it is pushed, and a check run
@@ -58,7 +62,8 @@ fi
 # bytes. What the picture shows is the manual check in docs/screenshots/README.md.
 shots=()
 for f in "${files[@]}"; do
-  case "$f" in docs/screenshots/*.webp | docs/screenshots/*.png | docs/screenshots/*.jpg | docs/screenshots/*.jpeg) shots+=("$f") ;; esac
+  # Classified by the path inside the repository; a named file arrives absolute.
+  case "${f#"$root"/}" in docs/screenshots/*.webp | docs/screenshots/*.png | docs/screenshots/*.jpg | docs/screenshots/*.jpeg) shots+=("$f") ;; esac
 done
 if [ "${#shots[@]}" -gt 0 ]; then
   if hits=$(LC_ALL=C grep -laE "$pattern|$other" -- "${shots[@]}"); then

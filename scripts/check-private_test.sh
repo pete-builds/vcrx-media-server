@@ -1,34 +1,56 @@
 #!/usr/bin/env bash
-# Controls for scripts/check-private.sh: each way it can fail must fail.
-# A clean report from a check that cannot fail proves nothing, and two of these
-# did pass silently once (2026-11-30: a new test file named 10.0.0.1, unseen
-# because it was not committed yet; and a misnamed file argument read as clean).
+# Controls for scripts/check-private.sh: each way it can fail must fail, for
+# the reason named (exit 1 for a finding, 2 for a missing file), in a throwaway
+# repository holding a copy of the script, so nothing else in the real
+# checkout can make a control pass. Two of these passed silently once
+# (2026-11-30): a new test file naming 10.0.0.1, unseen because it was not
+# committed yet, and a misnamed file argument read as clean.
 set -euo pipefail
-repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-check="$repo/scripts/check-private.sh"
+src="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-private.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/check-private-test-XXXXXX")"
-probe="$repo/check-private-probe-$$.txt"
-trap 'rm -rf "$work" "$probe"' EXIT
+trap 'rm -rf "$work"' EXIT
 fail() { echo "check-private_test: $*" >&2; exit 1; }
+repo="$work/repo"
+mkdir -p "$repo/scripts" "$repo/sub" "$repo/docs/screenshots"
+cp "$src" "$repo/scripts/check-private.sh"
+git -C "$repo" init -q
+printf 'ok\n' > "$repo/README.md"
+git -C "$repo" add README.md scripts/check-private.sh
+check="$repo/scripts/check-private.sh"
+# want CODE TEXT CMD...: the command exits CODE and its output names TEXT.
+want() {
+  local code=$1 text=$2 got out
+  shift 2
+  set +e
+  out=$("$@" 2>&1)
+  got=$?
+  set -e
+  [ "$got" -eq "$code" ] || fail "$* gave exit $got, want $code: $out"
+  case "$out" in *"$text"*) ;; *) fail "$* did not say \"$text\": $out" ;; esac
+}
 
-# A real private address, and a home path, are refused.
+# The clean repository passes, so every failure below is the probe's.
+want 0 "files clean" "$check"
+# A real private address, and a home path, are refused; an example passes.
 printf 'url = "http://10.0.0.1/x"\n' > "$work/addr.txt"
-if "$check" "$work/addr.txt" 2> /dev/null; then fail "passed a file holding 10.0.0.1"; fi
+want 1 "10.0.0.1" "$check" "$work/addr.txt"
 printf 'see /home/someone/x\n' > "$work/home.txt"
-if "$check" "$work/home.txt" 2> /dev/null; then fail "passed a file holding a home path"; fi
-# A documentation example passes.
+want 1 "/home/someone" "$check" "$work/home.txt"
 printf 'url = "http://10.9.9.9/x"\n' > "$work/ok.txt"
-"$check" "$work/ok.txt" > /dev/null 2>&1 || fail "refused the documentation example 10.9.9.9"
-# A file named relative to where the script runs is found from there.
-(cd "$work" && "$check" addr.txt 2> /dev/null) && fail "a relative name was not read from the caller's folder"
+want 0 "1 files clean" "$check" "$work/ok.txt"
+# A relative name is read from the caller's folder, inside the repository too.
+cp "$work/addr.txt" "$repo/sub/addr.txt"
+want 1 "10.0.0.1" bash -c "cd '$repo/sub' && '$check' addr.txt"
+want 1 "10.0.0.1" bash -c "cd '$work' && '$check' addr.txt"
+rm "$repo/sub/addr.txt"
 # A missing file is an error, never clean.
-set +e
-"$check" "$work/no-such-file.txt" > /dev/null 2>&1
-code=$?
-set -e
-[ "$code" -eq 2 ] || fail "a missing file gave exit $code, want 2"
+want 2 "no such file" "$check" "$work/no-such-file.txt"
 # With no arguments, a new file not yet committed is checked too.
-printf 'url = "http://10.0.0.1/x"\n' > "$probe"
-if (cd "$repo" && "$check" 2> /dev/null); then fail "a new, uncommitted file holding 10.0.0.1 was not checked"; fi
-rm -f "$probe"
+want 0 "files clean" "$check"
+printf 'url = "http://10.0.0.1/x"\n' > "$repo/new.txt"
+want 1 "10.0.0.1" "$check"
+rm "$repo/new.txt"
+# A screenshot named on the command line still gets the screenshot check.
+printf 'RIFF\0\0\0\0WEBPdata 10.0.0.1' > "$repo/docs/screenshots/shot.webp"
+want 1 "screenshot" "$check" "$repo/docs/screenshots/shot.webp"
 echo "check-private_test: ok"

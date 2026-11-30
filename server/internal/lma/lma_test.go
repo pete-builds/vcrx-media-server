@@ -323,9 +323,13 @@ func TestQuirks(t *testing.T) {
 	lookupTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { lookupTimeout = old })
 	stall.Store(true)
+	// Cancelled before the server's own cleanup (cleanups run last-in first),
+	// so a lost deadline cannot leave Close waiting on the stalled handler.
+	sctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.Show(ctx, "stalls")
+		_, err := c.Show(sctx, "stalls")
 		done <- err
 	}()
 	select {
