@@ -202,32 +202,46 @@ async function main() {
   if (pending !== true) fail("Add library stayed on while a folder was opening");
 
   console.log("libraries: opening a folder while Add library is sending does not allow a second send");
-  // The create request is held for a second and a half; meanwhile a folder is
-  // opened (which used to turn the button back on) and the form submitted again.
+  // The create request is held until this script lets it go. Meanwhile a folder
+  // is opened, and only once it has finished opening (which used to turn the
+  // button back on) is the button read and the form submitted again.
   const posts = await evaluate(`
     const f = document.querySelector(".add-library");
-    for (let t = 0; t < 8000 && !f.querySelector(".folder-picker-where").textContent.endsWith("/Films"); t += 100)
-      await new Promise((ok) => setTimeout(ok, 100));
+    const where = () => f.querySelector(".folder-picker-where").textContent;
+    const until = async (ok) => {
+      for (let t = 0; t < 8000 && !ok(); t += 50) await new Promise((r) => setTimeout(r, 50));
+      return ok();
+    };
+    if (!(await until(() => where().endsWith("/Films")))) return { error: "picker never reached Films" };
     const realFetch = window.fetch;
     let n = 0;
+    let release;
+    const held = new Promise((r) => { release = r; });
     window.fetch = async (url, opts) => {
       if (String(url).endsWith("/api/v1/admin/libraries") && opts && opts.method === "POST") {
         n++;
-        await new Promise((ok) => setTimeout(ok, 1500));
+        await held;
       }
       return realFetch(url, opts);
     };
-    f.elements.name.value = "Films again";
-    f.requestSubmit();
-    await new Promise((ok) => setTimeout(ok, 100));
-    [...f.querySelectorAll(".folder-picker-row")].find((b) => b.textContent.startsWith("Test Film")).click();
-    await new Promise((ok) => setTimeout(ok, 600));
-    const offMidway = f.querySelector("button[type=submit]").disabled;
-    f.requestSubmit();
-    await new Promise((ok) => setTimeout(ok, 2500));
-    window.fetch = realFetch;
-    return { n, offMidway };`);
-  if (posts.n !== 1 || !posts.offMidway) fail(`create sends while one was out: ${JSON.stringify(posts)}`);
+    try {
+      f.elements.name.value = "Films again";
+      f.requestSubmit();
+      if (!(await until(() => n === 1))) return { error: "the first create was never sent", n };
+      [...f.querySelectorAll(".folder-picker-row")].find((b) => b.textContent.startsWith("Test Film")).click();
+      if (!(await until(() => where().endsWith("Test Film (2001)")))) return { error: "the folder never opened", n };
+      const offMidway = f.querySelector("button[type=submit]").disabled;
+      f.requestSubmit();
+      await new Promise((r) => setTimeout(r, 300));
+      const sent = n;
+      release();
+      await until(() => !f.elements.name.value);
+      return { n: sent, offMidway };
+    } finally {
+      release();
+      window.fetch = realFetch;
+    }`);
+  if (posts.n !== 1 || posts.offMidway !== true) fail(`create sends while one was out: ${JSON.stringify(posts)}`);
 
   console.log("setup: once set up, a new browser gets sign-in, not Set up");
   await s("Network.clearBrowserCookies");

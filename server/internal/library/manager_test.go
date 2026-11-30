@@ -278,13 +278,15 @@ func TestManagerScheduleFirstPass(t *testing.T) {
 			e := newEnv(t, KindMovie, "folder", movieTree)
 			m := NewManager(e.sc, quiet)
 			m.InitialDelay, m.Stagger, m.Tick = time.Minute, 0, 10*time.Millisecond
+			started := make(chan struct{})
+			m.scheduleStarted = func() { close(started) }
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
 			go func() {
 				m.Schedule(ctx)
 				close(done)
 			}()
-			time.Sleep(50 * time.Millisecond) // the schedule has seen the library; its slot is a minute out
+			<-started // the schedule has its start time; the library's slot is a minute out
 			trigger := "manual"
 			if c.sub != "" {
 				trigger = "webhook"
@@ -346,13 +348,15 @@ func TestManagerScheduleFirstPassDuringAnotherScan(t *testing.T) {
 	e.pr.gate = make(chan struct{}) // the first library's scan waits here; the empty one probes nothing
 	m := NewManager(e.sc, quiet)
 	m.InitialDelay, m.Stagger, m.Tick = time.Minute, 0, 10*time.Millisecond
+	started := make(chan struct{})
+	m.scheduleStarted = func() { close(started) }
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		m.Schedule(ctx)
 		close(done)
 	}()
-	time.Sleep(50 * time.Millisecond)
+	<-started
 	e.clock.advance(2 * time.Minute) // both startup slots are due; the pass starts on the first library
 	waitFor(t, "the first library's startup scan", func() bool { return m.Running(e.lib.ID) })
 	if _, err := m.Start(context.Background(), other.ID, Options{Trigger: "manual"}); err != nil {
@@ -370,5 +374,46 @@ func TestManagerScheduleFirstPassDuringAnotherScan(t *testing.T) {
 	<-done
 	if got := e.str(`SELECT group_concat(trigger) FROM scan_runs WHERE library_id = ?`, other.ID); got != "manual" {
 		t.Fatalf("other library runs = %q, want only its own manual scan", got)
+	}
+}
+
+// Only a full scan that started while this server runs, and is running or
+// finished ok, is a library's first pass. A scan from before a restart, or one
+// that failed, leaves the startup scan to run as usual.
+func TestManagerScheduleStartupStillRuns(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		offset time.Duration // the earlier run's start, from the schedule's start
+		status string
+	}{
+		{"scanned before a restart", -time.Hour, "ok"},
+		{"full scan failed", 0, "error"},
+		{"full scan aborted", 0, "aborted"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, KindMovie, "folder", movieTree)
+			m := NewManager(e.sc, quiet)
+			m.InitialDelay, m.Stagger, m.Tick = time.Minute, 0, 10*time.Millisecond
+			started := make(chan struct{})
+			m.scheduleStarted = func() { close(started) }
+			at := e.clock.now().Add(c.offset).UnixMilli()
+			if _, err := e.db.Exec(`INSERT INTO scan_runs (library_id, trigger, status, started_at, finished_at) VALUES (?, 'manual', ?, ?, ?)`,
+				e.lib.ID, c.status, at, at); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				m.Schedule(ctx)
+				close(done)
+			}()
+			<-started
+			e.clock.advance(2 * time.Minute)
+			waitFor(t, "the startup scan", func() bool {
+				return e.count(`SELECT COUNT(*) FROM scan_runs WHERE trigger = 'startup' AND status = 'ok'`) == 1
+			})
+			cancel()
+			<-done
+		})
 	}
 }

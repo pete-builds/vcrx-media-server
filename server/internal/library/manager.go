@@ -22,6 +22,10 @@ type Manager struct {
 	Stagger      time.Duration
 	Tick         time.Duration
 
+	// scheduleStarted, when set (by tests), is called once Schedule has taken
+	// its start time, so a test moves its clock only after that.
+	scheduleStarted func()
+
 	mu      sync.Mutex
 	running map[int64]bool
 	wg      sync.WaitGroup
@@ -137,6 +141,9 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 // is never scanned on a schedule.
 func (m *Manager) Schedule(ctx context.Context) {
 	start := m.s.now()
+	if m.scheduleStarted != nil {
+		m.scheduleStarted()
+	}
 	next := map[int64]time.Time{}
 	first := map[int64]bool{}
 	tick := m.Tick
@@ -158,13 +165,6 @@ func (m *Manager) Schedule(ctx context.Context) {
 				next[l.lib.ID] = start.Add(m.InitialDelay + time.Duration(i)*m.Stagger)
 				first[l.lib.ID] = true
 			}
-			// A full scan of the library that started while this server runs, as
-			// the first scan of one added in the web app does, is its first pass:
-			// the schedule does not repeat it. A scan of one folder never counts.
-			if first[l.lib.ID] && l.lastFull >= start.UnixMilli() {
-				first[l.lib.ID] = false
-				next[l.lib.ID] = time.UnixMilli(l.lastFull).Add(time.Duration(l.interval) * time.Minute)
-			}
 			if ctx.Err() != nil {
 				return
 			}
@@ -178,8 +178,12 @@ func (m *Manager) Schedule(ctx context.Context) {
 			if !m.acquire(l.lib.ID) {
 				continue
 			}
-			// The list was read before this pass's earlier scans, which can take
-			// minutes; a full scan of this library may have run meanwhile.
+			// A full scan of the library that started while this server runs, as
+			// the first scan of one added in the web app does, is its first pass:
+			// the schedule does not repeat it. A scan of one folder, one that
+			// failed, and one from before a restart never count. Read here, after
+			// taking the slot, not with the list: earlier scans in this pass can
+			// take minutes, and one that is still running holds the slot.
 			if first[l.lib.ID] {
 				if last, err := m.lastFull(ctx, l.lib.ID); err == nil && last >= start.UnixMilli() {
 					m.release(l.lib.ID)
@@ -210,16 +214,10 @@ func (m *Manager) Schedule(ctx context.Context) {
 type scheduled struct {
 	lib      Library
 	interval int
-	// lastFull is when the latest full scan (no folder filter) that is running
-	// or finished ok started, in Unix ms; 0 when there is none.
-	lastFull int64
 }
 
 func (m *Manager) schedule(ctx context.Context) ([]scheduled, error) {
-	rows, err := m.s.DB.QueryContext(ctx, `SELECT id, name, kind, root_path, grouping, scan_interval_minutes,
-			COALESCE((SELECT MAX(r.started_at) FROM scan_runs r WHERE r.library_id = libraries.id
-				AND r.path_filter IS NULL AND r.status IN ('running', 'ok')), 0)
-		FROM libraries ORDER BY id`)
+	rows, err := m.s.DB.QueryContext(ctx, `SELECT id, name, kind, root_path, grouping, scan_interval_minutes FROM libraries ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +225,7 @@ func (m *Manager) schedule(ctx context.Context) ([]scheduled, error) {
 	var out []scheduled
 	for rows.Next() {
 		var s scheduled
-		if err := rows.Scan(&s.lib.ID, &s.lib.Name, &s.lib.Kind, &s.lib.RootPath, &s.lib.Grouping, &s.interval, &s.lastFull); err != nil {
+		if err := rows.Scan(&s.lib.ID, &s.lib.Name, &s.lib.Kind, &s.lib.RootPath, &s.lib.Grouping, &s.interval); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
