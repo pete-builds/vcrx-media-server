@@ -94,6 +94,29 @@ jobs:
           echo "$got"
           grep -qF "$REF_NAME" <<< "$got" || { echo "::error::the image reports '$got', not $REF_NAME"; exit 1; }
 
+  # deploy.sh pulls releases on the server without a registry login. The
+  # publish job is logged in, so it cannot tell a public image from a private
+  # one: this job, on a fresh runner with no login, can. A new package (the
+  # first release after the move to the vcrx-media org, 2026-11-30) starts
+  # private on ghcr.io; this fails until it is made public.
+  anonymous-pull:
+    name: Image pulls without a login
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: docker pull with no credentials
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          IMAGE: ghcr.io/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io > /dev/null 2>&1 || true
+          docker pull "$IMAGE:${REF_NAME#v}" || {
+            echo "::error::$IMAGE:${REF_NAME#v} cannot be pulled without a login, so deploy.sh on a server cannot pull it either. Make the package public: github.com/orgs/${GITHUB_REPOSITORY_OWNER}/packages/container/${GITHUB_REPOSITORY#*/}/settings, Change visibility. Then re-run this job."
+            exit 1
+          }
+
   github-release:
     name: GitHub release
     needs: publish
