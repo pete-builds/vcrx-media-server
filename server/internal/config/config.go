@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -62,6 +63,20 @@ type PodcastsSpec struct {
 	// AllowHosts are host:port pairs fetched even though they are not public
 	// addresses. For development only (scripts/dev-server.sh serves a sample
 	// feed on loopback); leave it empty on a real server.
+	AllowHosts []string `yaml:"allow_hosts"`
+}
+
+// LiveMusicArchiveSpec is the live_music_archive section of vcrx.yaml: the
+// Live Music Archive on archive.org, browsed and streamed through the server.
+// Off by default: on, the server sends what account users search for, and
+// which shows they open, to archive.org.
+type LiveMusicArchiveSpec struct {
+	// Enabled turns it on for accounts and household profiles. Invited devices
+	// and linked servers never get it.
+	Enabled bool `yaml:"enabled"`
+	// BaseURL replaces https://archive.org. For development and tests only,
+	// with AllowHosts naming its host; leave both empty on a real server.
+	BaseURL    string   `yaml:"base_url"`
 	AllowHosts []string `yaml:"allow_hosts"`
 }
 
@@ -215,6 +230,9 @@ type Config struct {
 
 	// Podcasts are RSS subscriptions that account users add by URL.
 	Podcasts PodcastsSpec `yaml:"podcasts"`
+
+	// LiveMusicArchive is archive.org's Live Music Archive, streamed.
+	LiveMusicArchive LiveMusicArchiveSpec `yaml:"live_music_archive"`
 
 	// CollectionsDir holds the smart collection YAML files. Empty means
 	// $VCRX_CONFIG_DIR/collections. VCRX_COLLECTIONS_DIR overrides it.
@@ -381,6 +399,9 @@ func Load() (Config, error) {
 	boolean("VCRX_PODCASTS", &c.Podcasts.Enabled)
 	boolean("VCRX_PODCASTS_SEARCH", &c.Podcasts.Search)
 	list("VCRX_PODCASTS_ALLOW_HOSTS", &c.Podcasts.AllowHosts)
+	boolean("VCRX_LIVE_MUSIC_ARCHIVE", &c.LiveMusicArchive.Enabled)
+	str("VCRX_LIVE_MUSIC_ARCHIVE_URL", &c.LiveMusicArchive.BaseURL)
+	list("VCRX_LIVE_MUSIC_ARCHIVE_ALLOW_HOSTS", &c.LiveMusicArchive.AllowHosts)
 
 	for i := range c.LiveTV.Sources {
 		src := &c.LiveTV.Sources[i]
@@ -494,6 +515,16 @@ func (c *Config) validate() error {
 	for _, h := range c.Podcasts.AllowHosts {
 		if strings.TrimSpace(h) == "" || strings.ContainsAny(h, "/ ") {
 			errs = append(errs, fmt.Errorf("podcasts.allow_hosts %q must be a host or host:port", h))
+		}
+	}
+	if b := c.LiveMusicArchive.BaseURL; b != "" {
+		if u, err := url.Parse(b); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			errs = append(errs, fmt.Errorf("live_music_archive.base_url %q must be an http or https URL", b))
+		}
+	}
+	for _, h := range c.LiveMusicArchive.AllowHosts {
+		if strings.TrimSpace(h) == "" || strings.ContainsAny(h, "/ ") {
+			errs = append(errs, fmt.Errorf("live_music_archive.allow_hosts %q must be a host or host:port", h))
 		}
 	}
 	seen := map[string]bool{}

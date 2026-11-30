@@ -945,3 +945,22 @@ body.over-hero:not(.scrolled) .back-btn { background: rgba(0,0,0,.35); }
   .player .pc .pc-bar { order: -2; flex: 1 0 70%; }
   .player .pc .pc-time { order: -1; }
 }
+
+/* Live Music Archive */
+.lma-intro { margin: -4px 0 16px; }
+.lma-search { display: flex; gap: 8px; flex-wrap: wrap; max-width: 560px; margin-bottom: 20px; }
+.lma-search input { flex: 1; min-width: 200px; height: var(--control-lg); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-control); padding: 0 14px; }
+.lma-search input:focus { border-color: var(--accent); outline: none; }
+.lma-list { list-style: none; margin: 0; padding: 0; max-width: 760px; }
+.lma-row { display: flex; justify-content: space-between; gap: 16px; padding: 10px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.lma-row:hover { color: var(--accent); }
+.lma-crumb { margin: 0 0 8px; }
+.lma-year { height: var(--control-sm); background-color: var(--surface-2); }
+.lma-night { margin: 20px 0; max-width: 760px; }
+.lma-night h2 { font-size: 16px; margin: 0 0 4px; }
+.lma-source { font-size: 14px; color: var(--muted); max-width: 760px; overflow-wrap: anywhere; }
+.lma-tracks { list-style: none; margin: 16px 0 0; padding: 0; max-width: 760px; }
+.lma-track { display: grid; grid-template-columns: 2.5em 1fr auto; gap: 12px; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 10px 4px; cursor: pointer; }
+.lma-track:hover, .lma-track:focus-visible { color: var(--accent); outline: none; }
+.lma-track.is-current { color: var(--accent); }
+.lma-n, .lma-time { font-variant-numeric: tabular-nums; }

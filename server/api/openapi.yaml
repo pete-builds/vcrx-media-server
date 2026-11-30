@@ -384,6 +384,11 @@ paths:
                       podcast_search:
                         type: boolean
                         description: Podcast search (podcasts.search) is on, so GET /api/v1/podcasts/search answers. Off, add shows by feed URL.
+                      live_music_archive:
+                        type: boolean
+                        description: >-
+                          archive.org's Live Music Archive is turned on (live_music_archive.enabled in vcrx.yaml) and the
+                          caller is an account or a household profile. Show the Live Music Archive page.
         "401":
           description: >-
             Not signed in. A lent tape's device whose loan is over gets error loan_ended, with "Be kind, rewind."
@@ -3347,6 +3352,113 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /api/v1/lma/artists:
+    get:
+      operationId: lmaArtists
+      summary: >-
+        Bands in archive.org's Live Music Archive whose name has every word of q, the most listened to first, at most
+        20. Only letters and digits of q reach archive.org. Accounts and household profiles only; 404 lma_off when
+        live_music_archive is off; 502 when archive.org fails.
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [artists]
+                properties:
+                  artists: { type: array, items: { $ref: "#/components/schemas/LmaArtist" } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /api/v1/lma/artists/{artist_id}:
+    get:
+      operationId: lmaArtist
+      summary: A band's name and the first and last year it has recordings in; 404 when it has none.
+      parameters:
+        - { name: artist_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, first_year, last_year]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  first_year: { type: integer }
+                  last_year: { type: integer }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /api/v1/lma/artists/{artist_id}/shows:
+    get:
+      operationId: lmaShows
+      summary: A band's recordings in one year, in date order. A date can have several (audience, soundboard, matrix).
+      parameters:
+        - { name: artist_id, in: path, required: true, schema: { type: string } }
+        - { name: year, in: query, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [shows]
+                properties:
+                  shows: { type: array, items: { $ref: "#/components/schemas/LmaRecording" } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /api/v1/lma/shows/{show_id}:
+    get:
+      operationId: lmaShow
+      summary: >-
+        One recording and its tracks: each track's MP3 copy, in track order, with the URL that streams it. 404 for
+        anything outside the Live Music Archive (archive.org's etree collection).
+      parameters:
+        - { name: show_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/LmaShow" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /api/v1/lma/shows/{show_id}/tracks/{n}/stream:
+    get:
+      operationId: lmaStream
+      summary: >-
+        Track n's audio, fetched by the server from archive.org as the client reads it, Range requests passed
+        through, so clients never contact archive.org and the web app's media stays same-origin. Only the MP3 copy
+        is ever played: many bands allow streaming but not downloads, and VCRX offers none.
+      parameters:
+        - { name: show_id, in: path, required: true, schema: { type: string } }
+        - { name: n, in: path, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: Range, in: header, schema: { type: string } }
+      responses:
+        "200": { description: The whole file, content: { audio/mpeg: {}, application/octet-stream: {} } }
+        "206": { description: Part of the file }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "416": { description: The range is outside the file }
+        "502": { $ref: "#/components/responses/Error" }
+    head:
+      operationId: lmaStreamHead
+      summary: The stream's headers without its body.
+      parameters:
+        - { name: show_id, in: path, required: true, schema: { type: string } }
+        - { name: n, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200": { description: The headers }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     bearer:
@@ -3368,6 +3480,46 @@ components:
       description: Error
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   schemas:
+    LmaArtist:
+      type: object
+      required: [id, name, shows]
+      properties:
+        id: { type: string, description: The band's archive.org collection. }
+        name: { type: string }
+        shows: { type: integer, description: How many recordings archive.org holds. }
+    LmaRecording:
+      type: object
+      required: [id, date, venue, location, source, rating]
+      properties:
+        id: { type: string }
+        date: { type: string, description: YYYY-MM-DD }
+        venue: { type: string }
+        location: { type: string }
+        source: { type: string, description: "The taper's own words: Soundboard, Audience, or a lineage." }
+        rating: { type: number, description: "archive.org's average review, 0 when none." }
+    LmaShow:
+      type: object
+      required: [id, title, artist, artist_id, date, venue, location, source, stream_only, tracks]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        artist: { type: string }
+        artist_id: { type: string }
+        date: { type: string }
+        venue: { type: string }
+        location: { type: string }
+        source: { type: string }
+        stream_only: { type: boolean, description: The band allows this recording to be streamed but not downloaded. }
+        tracks:
+          type: array
+          items:
+            type: object
+            required: [n, title, duration_s, stream_url]
+            properties:
+              n: { type: integer }
+              title: { type: string }
+              duration_s: { type: number }
+              stream_url: { type: string }
     Podcast:
       type: object
       required: [id, title, feed_url, explicit, has_artwork, episode_count, unplayed_count, new_count, subscribed_at]

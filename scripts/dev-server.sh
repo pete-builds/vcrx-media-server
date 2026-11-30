@@ -296,6 +296,13 @@ nfo "$media/TV/Signal Hill" tvshow.nfo 7.4 21000 '<genre>Comedy</genre>'
 feeds="$dir/feeds"
 feed_port="${VCRX_DEV_FEED_PORT:-$((port + 1000))}"
 feed_base="http://127.0.0.1:$feed_port"
+# The Live Music Archive: "vcrx dev-feeds" also answers like archive.org for
+# one invented band (cmd/vcrx/dev_tagged.go), playing these two tracks.
+if [ ! -f "$feeds/lma/t02.mp3" ]; then
+  mkdir -p "$feeds/lma"
+  song "$feeds/lma/t01.mp3" 20 "sine=frequency=392" libmp3lame -metadata title="Harbor Lights"
+  song "$feeds/lma/t02.mp3" 15 "sine=frequency=440" libmp3lame -metadata title="Low Tide"
+fi
 if [ ! -f "$feeds/episode-2.mp3" ]; then
   song "$feeds/episode-1.mp3" 20 "sine=frequency=300" libmp3lame -metadata title="Episode One"
   song "$feeds/episode-2.mp3" 15 "sine=frequency=360" libmp3lame -metadata title="Episode Two"
@@ -379,6 +386,12 @@ podcasts:
   enabled: true
   # Development only: the sample feed above, on loopback. A real server
   # leaves this out, and podcasts come from public addresses only.
+  allow_hosts: ["127.0.0.1:$feed_port"]
+live_music_archive:
+  enabled: true
+  # Development only: the invented band above, on loopback, in place of
+  # archive.org. A real server leaves both out.
+  base_url: "$feed_base"
   allow_hosts: ["127.0.0.1:$feed_port"]
 YAML
 

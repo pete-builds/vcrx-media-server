@@ -195,6 +195,18 @@ export function playEpisode(ep, { fromStart = false } = {}) {
     duration_s: dur, chapters: [], podcast: { id: ep.podcast_id, title: ep.podcast_title } }, atMs: Math.round(pos * 1000) });
 }
 
+// playShow plays a Live Music Archive recording (as GET /lma/shows/{id}
+// returns it) from track startIndex, like an album: next, previous and the
+// queue work. Its tracks stream through VCRX from archive.org and are not
+// listens in Activity, which counts this server's own library only.
+export function playShow(show, startIndex = 0) {
+  const tracks = show.tracks.map((t) => ({ id: `lma:${show.id}:${t.n}`, title: t.title, artist_name: show.artist,
+    album_title: [show.date, show.venue].filter(Boolean).join(" · "), duration_ms: Math.round((t.duration_s || 0) * 1000),
+    has_cover: false, lma: { show: show.id, artist: show.artist_id },
+    stream: { url: t.stream_url, protocol: "direct", mime_type: "audio/mpeg" } }));
+  start(tracks, Math.max(0, Math.min(startIndex, tracks.length - 1)), { source: "album" });
+}
+
 // currentEpisode is the podcast episode playing: {id, podcast_id}, or null.
 export const currentEpisode = () => (state.book && state.book.podcast ? { id: state.book.id, podcast_id: state.book.podcast.id } : null);
 
@@ -593,7 +605,7 @@ let beat = null;
 function beginListen(t, preloaded, deferred = null) {
   // A podcast episode is not a listen in Activity: its place is saved instead.
   // Invited devices never get podcasts, so no load is ever deferred for one.
-  if (!t || (state.book && state.book.podcast)) return;
+  if (!t || (state.book && state.book.podcast) || t.lma) return;
   const me = { trackId: t.id, id: null, started: false, preloaded };
   listen = me;
   const path = state.book ? `/audiobooks/files/${t.id}/sessions` : `/music/tracks/${t.id}/sessions`;
@@ -747,9 +759,9 @@ function draw() {
   } else {
     delete ui.root.dataset.episode;
     ui.title.textContent = t.title || "";
-    ui.title.href = `#/music/album/${t.album_id}`;
+    ui.title.href = t.lma ? `#/lma/show/${encodeURIComponent(t.lma.show)}` : `#/music/album/${t.album_id}`;
     ui.artist.textContent = t.artist_name || "";
-    ui.artist.href = `#/music/artist/${t.artist_id}`;
+    ui.artist.href = t.lma ? `#/lma/artist/${encodeURIComponent(t.lma.artist)}` : `#/music/artist/${t.artist_id}`;
     delete ui.root.dataset.book;
   }
   const playing = !el().paused;

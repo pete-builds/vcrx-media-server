@@ -105,6 +105,15 @@ server_name: VCRX
 #  max_episodes: 500
 #  search: false
 
+# Live Music Archive: accounts and household profiles search archive.org's
+# collection of live recordings by band, browse a band's shows by year, and
+# play them, streamed through the server from archive.org's MP3 copies.
+# Nothing is stored or offered for download (many bands allow streaming only).
+# Off by default: on, what someone searches for and which shows they open go
+# to archive.org. See docs/SECURITY-AND-PRIVACY.md.
+#live_music_archive:
+#  enabled: true
+
 # Radarr and Sonarr webhooks find the folder by name in a library. If they see
 # the NAS at another path and folder names differ, map their prefix to VCRX's.
 #arr_path_map:

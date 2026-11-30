@@ -4,15 +4,45 @@
 # addresses allowed below, and the real deployment's addresses stay in the
 # private workspace. Run from anywhere in the repo.
 #
-#   scripts/check-private.sh            check the tracked files
-#   scripts/check-private.sh FILE...    check these files (the control uses this)
+#   scripts/check-private.sh            check every tracked file, and every new
+#                                       file git does not ignore (not yet committed)
+#   scripts/check-private.sh FILE...    check these files, named from where you
+#                                       run it; a missing one is an error, not clean
+#
+# scripts/check-private_test.sh proves each of those can fail.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+here="$PWD"
+# The repository is the one this script lives in, wherever it is run from.
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+root="$(pwd -P)"
 if [ "$#" -gt 0 ]; then
-  files=("$@")
-else
+  # Named files are read from where the script was run. A name that is not a
+  # file is an error: grep would only warn, and the check would report clean.
   files=()
-  while IFS= read -r -d '' f; do files+=("$f"); done < <(git ls-files -z -- ':!scripts/check-private.sh')
+  for f in "$@"; do
+    case "$f" in /*) ;; *) f="$here/$f" ;; esac
+    if [ ! -f "$f" ]; then
+      echo "check-private: no such file: $f" >&2
+      exit 2
+    fi
+    # Resolved physically (symlinks, .., doubled slashes), as the kernel did
+    # for -f above, so the screenshot rule below can tell a file inside the
+    # repository by its path there. A path that does not resolve to the same
+    # file is an error, never a clean scan of something else.
+    resolved="$(cd -P "$(dirname "$f")" && pwd -P)/$(basename "$f")"
+    if ! [ "$resolved" -ef "$f" ]; then
+      echo "check-private: cannot resolve $f" >&2
+      exit 2
+    fi
+    files+=("$resolved")
+  done
+else
+  # New files too: a file is public the moment it is pushed, and a check run
+  # before the commit that adds it must not skip it.
+  files=()
+  while IFS= read -r -d '' f; do
+    [ -f "$f" ] && files+=("$f")
+  done < <(git ls-files -z --cached --others --exclude-standard -- ':!scripts/check-private.sh' ':!scripts/check-private_test.sh')
 fi
 fail=0
 # 192.168.0 and .1 are the documentation examples; .16 and .224 name Docker's
@@ -39,7 +69,8 @@ fi
 # bytes. What the picture shows is the manual check in docs/screenshots/README.md.
 shots=()
 for f in "${files[@]}"; do
-  case "$f" in docs/screenshots/*.webp | docs/screenshots/*.png | docs/screenshots/*.jpg | docs/screenshots/*.jpeg) shots+=("$f") ;; esac
+  # Classified by the path inside the repository; a named file arrives absolute.
+  case "${f#"$root"/}" in docs/screenshots/*.webp | docs/screenshots/*.png | docs/screenshots/*.jpg | docs/screenshots/*.jpeg) shots+=("$f") ;; esac
 done
 if [ "${#shots[@]}" -gt 0 ]; then
   if hits=$(LC_ALL=C grep -laE "$pattern|$other" -- "${shots[@]}"); then

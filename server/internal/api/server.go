@@ -23,6 +23,7 @@ import (
 	"github.com/pete-builds/vcrx-media-server/server/internal/federation"
 	"github.com/pete-builds/vcrx-media-server/server/internal/household"
 	"github.com/pete-builds/vcrx-media-server/server/internal/invites"
+	"github.com/pete-builds/vcrx-media-server/server/internal/lma"
 	"github.com/pete-builds/vcrx-media-server/server/internal/loans"
 	"github.com/pete-builds/vcrx-media-server/server/internal/markers"
 	"github.com/pete-builds/vcrx-media-server/server/internal/newsletter"
@@ -91,6 +92,9 @@ type Server struct {
 
 	// Podcasts are RSS subscriptions (podcasts.go); nil is off.
 	Podcasts *Podcasts
+
+	// LMA is archive.org's Live Music Archive (lma.go); nil is off.
+	LMA *lma.Client
 
 	AdminAllowRemote bool
 	TrustedProxies   []netip.Prefix
@@ -333,7 +337,7 @@ func (s *Server) Routes() []route {
 		{"POST", "/api/v1/admin/newsletter/preview", adminOnly, s.newsletterPreview},
 		{"GET", "/api/v1/admin/items/{item_id}/subtitles", adminOnly, s.adminItemSubtitles},
 		{"DELETE", "/api/v1/admin/subtitles/{stream_id}", adminOnly, s.adminDeleteSubtitle},
-	}, append(append(append(s.musicRoutes(), s.audiobookRoutes()...), s.liveRoutes()...), s.podcastRoutes()...)...)
+	}, append(append(append(s.musicRoutes(), s.audiobookRoutes()...), s.liveRoutes()...), append(s.podcastRoutes(), s.lmaRoutes()...)...)...)
 }
 
 // Handler builds the mux with middleware applied.

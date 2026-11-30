@@ -317,10 +317,14 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		// profile; PodcastSearch: the Apple directory search is on too.
 		Podcasts      bool `json:"podcasts"`
 		PodcastSearch bool `json:"podcast_search"`
+		// LiveMusicArchive: archive.org's Live Music Archive is on and the
+		// caller is an account or a profile.
+		LiveMusicArchive bool `json:"live_music_archive"`
 	}{userJSON: toUserJSON(sess.User), Kind: sess.Kind()}
 	if s.podcastsOn() && sess.TokenID == 0 && !sess.Peer {
 		out.Podcasts, out.PodcastSearch = true, s.Podcasts.Service.Search
 	}
+	out.LiveMusicArchive = s.LMA != nil && sess.TokenID == 0 && !sess.Peer
 	if s.liveOn() && info(r).Policy.CanWatchLive() {
 		has, err := s.Live.Store.HasChannels(r.Context())
 		if err != nil {
