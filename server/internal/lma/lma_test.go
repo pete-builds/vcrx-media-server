@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,6 +67,10 @@ func newFake(t *testing.T) *fakeArchive {
 		case r.URL.Path == "/metadata/tb1999-04-01.sbd":
 			f.metaHits.Add(1)
 			_, _ = io.WriteString(w, showMeta)
+		case r.URL.Path == "/metadata/etree-not-recording":
+			_, _ = io.WriteString(w, `{"metadata":{"mediatype":"collection","collection":["etree"]},"files":[{"name":"a.mp3","format":"VBR MP3"}]}`)
+		case r.URL.Path == "/metadata/recording-not-etree":
+			_, _ = io.WriteString(w, `{"metadata":{"mediatype":"etree","collection":["opensource_audio"]},"files":[{"name":"a.mp3","format":"VBR MP3"}]}`)
 		case r.URL.Path == "/metadata/not-etree":
 			_, _ = io.WriteString(w, `{"metadata":{"identifier":"not-etree","mediatype":"movies","collection":["feature_films"]},"files":[]}`)
 		case strings.HasPrefix(r.URL.Path, "/metadata/"):
@@ -182,7 +187,8 @@ func TestShow(t *testing.T) {
 	if n := f.metaHits.Load(); n != 2 {
 		t.Fatalf("metadata fetched %d times after an hour, want 2", n)
 	}
-	for _, id := range []string{"not-etree", "missing", "../x", "a/b"} {
+	// Both halves count: in the etree collection, and a recording (mediatype etree).
+	for _, id := range []string{"not-etree", "etree-not-recording", "recording-not-etree", "missing", "../x", "a/b"} {
 		if _, err := c.Show(context.Background(), id); !errors.Is(err, ErrNotFound) {
 			t.Errorf("show %q = %v, want not found", id, err)
 		}
@@ -221,7 +227,7 @@ func TestOpenTrack(t *testing.T) {
 	}
 	// archive.org redirects every download to a storage node; one that points
 	// at a private address is refused, as for podcasts.
-	f.redirect = "http://10.0.0.1/x.mp3"
+	f.redirect = "http://10.9.9.9/x.mp3"
 	if err := openErr("tb1999-04-01.sbd", 1); !podcasts.Refused(err) {
 		t.Fatalf("redirect to a private address = %v, want refused", err)
 	}
@@ -304,7 +310,7 @@ func TestQuirks(t *testing.T) {
 	// NaN and Inf, which strconv reads and JSON cannot write, become 0.
 	got = tracks("nan", `{"name":"a.mp3","format":"VBR MP3","title":"A","track":"1","length":"NaN"},
 		{"name":"b.mp3","format":"VBR MP3","title":"B","track":"2","length":"Inf"},
-		{"name":"c.mp3","format":"VBR MP3","title":"C","track":"3","length":"1:1e400"}`)
+		{"name":"c.mp3","format":"VBR MP3","title":"C","track":"3","length":"1e308:0"}`)
 	if strings.Join(got, "|") != "A 0|B 0|C 0" {
 		t.Errorf("non-finite lengths: %q", got)
 	}
@@ -317,8 +323,59 @@ func TestQuirks(t *testing.T) {
 	lookupTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { lookupTimeout = old })
 	stall.Store(true)
-	start := time.Now()
-	if _, err := c.Show(ctx, "stalls"); !errors.Is(err, ErrUpstream) || time.Since(start) > 5*time.Second {
-		t.Fatalf("a stalled answer = %v after %s", err, time.Since(start))
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Show(ctx, "stalls")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrUpstream) {
+			t.Fatalf("a stalled answer = %v, want an upstream error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a stalled answer still waiting after 5 s: the lookup deadline is gone")
+	}
+}
+
+// A file name inside an item is escaped part by part, so # and ? stay part
+// of the name instead of starting a fragment or a query.
+func TestEscapePath(t *testing.T) {
+	if got := escapePath("set #2/t04 a#b?.mp3"); got != "set%20%232/t04%20a%23b%3F.mp3" {
+		t.Fatalf("escapePath = %q", got)
+	}
+}
+
+// The cache holds cacheSize recordings and drops the oldest first.
+func TestCacheEviction(t *testing.T) {
+	var hits sync.Map
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := hits.LoadOrStore(r.URL.Path, new(atomic.Int32))
+		n.(*atomic.Int32).Add(1)
+		_, _ = io.WriteString(w, `{"metadata":{"mediatype":"etree","collection":"etree"},"files":[]}`)
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	c := New(srv.URL, podcasts.Guard{AllowHosts: []string{u.Host}})
+	clock := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	c.Now = func() time.Time { clock = clock.Add(time.Second); return clock }
+	old := cacheSize
+	cacheSize = 2
+	t.Cleanup(func() { cacheSize = old })
+	for _, id := range []string{"a", "b", "c", "b", "a"} {
+		if _, err := c.Show(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(id string) int32 {
+		n, ok := hits.Load("/metadata/" + id)
+		if !ok {
+			return 0
+		}
+		return n.(*atomic.Int32).Load()
+	}
+	// a, b, c: c evicts a (the oldest). b is still cached; a is fetched again.
+	if count("a") != 2 || count("b") != 1 || count("c") != 1 {
+		t.Fatalf("fetches a=%d b=%d c=%d, want 2 1 1", count("a"), count("b"), count("c"))
 	}
 }

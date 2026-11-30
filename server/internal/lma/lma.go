@@ -74,7 +74,6 @@ const (
 	minYear    = 1900
 	maxYear    = 2200
 	cacheTTL   = time.Hour
-	cacheSize  = 256
 	maxResults = 20
 	maxShows   = 1500
 )
@@ -172,6 +171,9 @@ func (c *Client) search(ctx context.Context, q string, fields []string, sortBy s
 // answer that stalls part way would otherwise hold the page until the
 // browser gave up. Streams have no such limit; a track plays for minutes.
 var lookupTimeout = 30 * time.Second
+
+// cacheSize is how many recordings the client keeps (a var so tests can shrink it).
+var cacheSize = 256
 
 func (c *Client) getJSON(ctx context.Context, u string, into any) error {
 	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)

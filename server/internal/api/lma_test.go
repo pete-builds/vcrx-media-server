@@ -151,7 +151,8 @@ func TestLMABrowseAndStream(t *testing.T) {
 	// The track plays through VCRX, byte ranges passed on, as audio only.
 	r := f.do("GET", show.Tracks[1].StreamURL, f.friendTok, nil, "Range", "bytes=0-3")
 	if r.code != 206 || string(r.body) != "ID3-" || r.hdr.Get("Content-Range") != "bytes 0-3/21" ||
-		r.hdr.Get("Content-Type") != "audio/mpeg" || !strings.Contains(r.hdr.Get("Content-Security-Policy"), "sandbox") {
+		r.hdr.Get("Content-Type") != "audio/mpeg" || !strings.Contains(r.hdr.Get("Content-Security-Policy"), "sandbox") ||
+		r.hdr.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("range: %d %q %v", r.code, r.body, r.hdr)
 	}
 	if r := f.do("HEAD", show.Tracks[1].StreamURL, f.friendTok, nil); r.code != 200 || len(r.body) != 0 {
@@ -162,6 +163,10 @@ func TestLMABrowseAndStream(t *testing.T) {
 		if r := f.do("GET", path, f.friendTok, nil); r.code != 404 {
 			t.Errorf("%s: %d %s, want 404", path, r.code, r.body)
 		}
+	}
+	// archive.org answering an error for a track is a 502, never passed on.
+	if r := f.do("GET", show.Tracks[0].StreamURL, f.friendTok, nil); r.code != 502 || !strings.Contains(string(r.body), "upstream_failed") {
+		t.Fatalf("archive.org 404 for a track: %d %s", r.code, r.body)
 	}
 	// archive.org down is a 502 in words, not a 500.
 	a.down.Store(true)
