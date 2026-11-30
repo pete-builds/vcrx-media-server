@@ -22,6 +22,10 @@ type Manager struct {
 	Stagger      time.Duration
 	Tick         time.Duration
 
+	// scheduleStarted, when set (by tests), is called once Schedule has taken
+	// its start time, so a test moves its clock only after that.
+	scheduleStarted func()
+
 	mu      sync.Mutex
 	running map[int64]bool
 	wg      sync.WaitGroup
@@ -137,6 +141,9 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 // is never scanned on a schedule.
 func (m *Manager) Schedule(ctx context.Context) {
 	start := m.s.now()
+	if m.scheduleStarted != nil {
+		m.scheduleStarted()
+	}
 	next := map[int64]time.Time{}
 	first := map[int64]bool{}
 	tick := m.Tick
@@ -170,6 +177,20 @@ func (m *Manager) Schedule(ctx context.Context) {
 			}
 			if !m.acquire(l.lib.ID) {
 				continue
+			}
+			// A full scan of the library that started while this server runs, as
+			// the first scan of one added in the web app does, is its first pass:
+			// the schedule does not repeat it. A scan of one folder, one that
+			// failed, and one from before a restart never count. Read here, after
+			// taking the slot, not with the list: earlier scans in this pass can
+			// take minutes, and one that is still running holds the slot.
+			if first[l.lib.ID] {
+				if last, err := m.lastFull(ctx, l.lib.ID); err == nil && last >= start.UnixMilli() {
+					m.release(l.lib.ID)
+					first[l.lib.ID] = false
+					next[l.lib.ID] = time.UnixMilli(last).Add(time.Duration(l.interval) * time.Minute)
+					continue
+				}
 			}
 			_, err := m.s.Scan(ctx, l.lib, Options{Trigger: trigger})
 			m.release(l.lib.ID)
@@ -210,4 +231,13 @@ func (m *Manager) schedule(ctx context.Context) ([]scheduled, error) {
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// lastFull is when the library's latest full scan that is running or finished
+// ok started, in Unix ms; 0 when there is none.
+func (m *Manager) lastFull(ctx context.Context, id int64) (int64, error) {
+	var last int64
+	err := m.s.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(started_at), 0) FROM scan_runs
+		WHERE library_id = ? AND path_filter IS NULL AND status IN ('running', 'ok')`, id).Scan(&last)
+	return last, err
 }

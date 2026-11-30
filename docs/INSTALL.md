@@ -17,6 +17,8 @@ docker compose logs -f vcrx                # watch the first scan
 
 Then open `http://<server-ip>:3750/` from a device on the same network and create the admin account on the **Set up** screen. It appears only while the server has no account, and only to the local network (loopback, private and link-local addresses; a client behind `trusted_proxies` counts by its forwarded address), and only from the web app itself (another site's page cannot do it through your browser). `remote_admin` does not widen it. **Finish setup before you expose the server:** a tunnel that ends on the host without forwarding the client's address (`ssh -R`, frp and the like) makes outside visitors look local. Until the admin exists, anyone on the local network can claim the server, and "local" includes Tailscale devices (IPv6) and containers on the same host, as it does for admin routes. From afar, or without a browser, use the CLI instead: `docker compose exec vcrx vcrx user add -username you -admin`.
 
+Setup lands on **Settings > Libraries**. Under **Add a library**, pick the type (Movies, TV, Music or Audiobooks), open the folder it holds under the media folders the server was given (`media_roots`, `/media` in the container by default), check the name and press **Add library**: its first scan starts at once, and the table shows it until it finishes. Libraries in `vcrx.yaml` still work and are re-applied at every start; one added in the web app lives in the database, so leave it out of `vcrx.yaml`, or the file's settings for it win at the next start.
+
 The container runs as `VCRX_UID:VCRX_GID` (1000 by default), which must be able to read the media and write `data/`. Media is mounted read-only. The server listens on port 3750 on the host's network.
 
 Check it:

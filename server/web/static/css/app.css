@@ -622,6 +622,14 @@ table.list td.num, table.list th.num { text-align: right; font-variant-numeric: 
 .user .k-gap { margin-top: 12px; }
 .user .hint { font-size: 13px; margin-top: 6px; }
 .add-user { display: grid; gap: 12px; max-width: 900px; }
+.add-library { margin: 24px 0; }
+.add-library select { height: var(--control-lg); background-color: var(--surface); border: 1px solid var(--line); border-radius: var(--r-control); padding: 0 10px; }
+.folder-picker { border: 1px solid var(--line); border-radius: var(--r-control); overflow: hidden; }
+.folder-picker-where { display: flex; gap: 12px; align-items: center; padding: 10px 12px; background: var(--surface-2); overflow-wrap: anywhere; }
+.folder-picker-list { max-height: 320px; overflow-y: auto; }
+.folder-picker-list p { padding: 10px 12px; margin: 0; }
+.folder-picker-row { display: block; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); padding: 10px 12px; cursor: pointer; overflow-wrap: anywhere; }
+.folder-picker-row:hover, .folder-picker-row:focus-visible { background: var(--surface-2); outline: none; color: var(--accent); }
 a.link { color: var(--accent); }
 a.link:hover { text-decoration: underline; }
 

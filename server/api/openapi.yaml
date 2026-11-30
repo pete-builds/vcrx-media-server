@@ -1616,6 +1616,11 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
     post:
       operationId: adminCreateLibrary
+      summary: Add a library and start its first scan.
+      description: >-
+        The root must be an existing folder under a configured media root. The
+        first scan starts at once (trigger manual), so the response usually
+        carries it as last_scan with status running.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/LibraryInput" } } }
@@ -1639,6 +1644,43 @@ paths:
       responses:
         "202": { description: Accepted, content: { application/json: { schema: { $ref: "#/components/schemas/ScanRun" } } } }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/folders:
+    get:
+      operationId: adminListFolders
+      summary: One level of folders under the media roots, for picking a library root. Admin and LAN only.
+      description: >-
+        With no path, lists the media roots themselves. With a path, lists that
+        folder's subfolders: never files, dot folders or NAS system folders, and
+        a symlink only when it is relative and leads to a folder inside the same
+        media root. A media root that is missing is skipped. At most 1000 are
+        listed; truncated says when more exist.
+      parameters:
+        - { name: path, in: query, schema: { type: string }, description: Absolute folder under a media root. }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, parent, folders, truncated]
+                properties:
+                  path: { type: string, description: The folder listed; empty at the top. }
+                  parent: { type: string, description: The folder one up; empty when up is the top. }
+                  truncated: { type: boolean }
+                  folders:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, path]
+                      properties:
+                        name: { type: string }
+                        path: { type: string }
+                        library: { type: string, description: The library already rooted here, if any. }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
   /api/v1/admin/scans:
     get:
       operationId: adminListScans

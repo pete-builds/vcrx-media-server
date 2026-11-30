@@ -8,13 +8,19 @@ import { state } from "../app.js";
 // Libraries: scan now, last scan, history.
 export async function librariesTab(body) {
   let timer = null;
+  // The add form is built and placed once, between two parts the redraw every
+  // few seconds during a scan refreshes, so it never leaves the page: what the
+  // admin typed, where they are in the folders, and keyboard focus all stay.
+  const top = h("div", {});
+  const bottom = h("div", {});
   const draw = async () => {
     let libs, scans, unmatched, unplayable;
     try {
       [libs, scans, unmatched, unplayable] = await Promise.all([api("/admin/libraries"), api("/admin/scans?limit=15"),
         api("/admin/metadata/unmatched").catch(() => null), api("/admin/scans/unplayable").catch(() => null)]);
     } catch (e) {
-      body.replaceChildren(errorBox("Could not load libraries", e.message));
+      top.replaceChildren(errorBox("Could not load libraries", e.message));
+      bottom.replaceChildren();
       return;
     }
     const running = libs.libraries.some((l) => l.last_scan && l.last_scan.status === "running");
@@ -22,8 +28,9 @@ export async function librariesTab(body) {
     if (running) timer = setTimeout(draw, 3000);
     const names = Object.fromEntries(libs.libraries.map((l) => [l.id, l.name]));
     // replaceChildren writes null as the text "null"; drop the empty sections.
-    body.replaceChildren(...[
-      h("table", { class: "list" },
+    top.replaceChildren(...[
+      libs.libraries.length ? null : h("p", { class: "muted" }, "No libraries yet. Add your first one below."),
+      libs.libraries.length && h("table", { class: "list" },
         h("thead", {}, h("tr", {}, ["Library", "Type", "Titles", "Folder", "Last scan", ""].map((c, i) => h("th", { class: i === 2 ? "num" : "" }, c)))),
         h("tbody", {}, libs.libraries.map((l) => {
           const btn = h("button", { class: "btn btn-small", type: "button", disabled: l.last_scan && l.last_scan.status === "running" }, "Scan now");
@@ -44,7 +51,8 @@ export async function librariesTab(body) {
             h("td", { class: "faint" }, l.root_path),
             h("td", {}, scanSummary(l.last_scan)),
             h("td", {}, btn));
-        }))),
+        })))].filter(Boolean));
+    bottom.replaceChildren(...[
       unmatchedSection(unmatched),
       unplayableSection(unplayable, names),
       h("section", { class: "section" }, h("h2", {}, "Recent scans"),
@@ -59,8 +67,99 @@ export async function librariesTab(body) {
             [s.files_seen, s.files_added, s.files_changed, s.files_missing, s.files_failed].map((n) => h("td", { class: "num" }, n)))))) :
           h("p", { class: "muted" }, "No scans yet."))].filter(Boolean));
   };
+  body.replaceChildren(top, addLibraryForm(() => draw()), bottom);
   await draw();
   return () => clearTimeout(timer);
+}
+
+const KINDS = [["movie", "Movies"], ["show", "TV"], ["music", "Music"], ["audiobook", "Audiobooks"]];
+
+// Add a library: pick its type, walk to its folder under the media folders the
+// server was given, name it. The server starts its first scan straight away,
+// and the table above polls until that scan is done.
+function addLibraryForm(redraw) {
+  const err = h("div", { class: "form-error", role: "alert" });
+  const kind = h("select", { name: "kind", "aria-label": "Type" }, KINDS.map(([v, t]) => h("option", { value: v }, t)));
+  const name = h("input", { name: "name", required: true, maxlength: "100", autocomplete: "off" });
+  let nameTouched = false;
+  name.addEventListener("input", () => { nameTouched = name.value.trim() !== ""; });
+  const where = h("div", { class: "folder-picker-where" });
+  const list = h("div", { class: "folder-picker-list", role: "list" });
+  const submit = h("button", { class: "btn btn-primary", type: "submit", disabled: true }, "Add library");
+  let chosen = "";
+  // Each folder opened gets a number. Add library stays off while one is
+  // loading, so a slow share cannot add the folder before it, and an answer
+  // that arrives after a later click is dropped.
+  let seq = 0;
+  let loading = false;
+  // Set while the create request is out, so opening a folder meanwhile cannot
+  // turn Add library back on and send a second one.
+  let creating = false;
+
+  const open = async (path) => {
+    const mine = ++seq;
+    loading = true;
+    submit.disabled = true;
+    let data;
+    try {
+      data = await api(`/admin/folders${path ? `?path=${encodeURIComponent(path)}` : ""}`);
+    } catch (e) {
+      if (mine !== seq) return;
+      loading = false;
+      err.textContent = e.message;
+      submit.disabled = !chosen || creating;
+      return;
+    }
+    if (mine !== seq) return;
+    loading = false;
+    err.textContent = "";
+    chosen = data.path;
+    submit.disabled = !chosen || creating;
+    if (chosen && !nameTouched) name.value = chosen.split("/").filter(Boolean).pop() || "";
+    const up = h("button", { class: "btn btn-small", type: "button", disabled: !chosen }, "Up");
+    up.addEventListener("click", () => open(data.parent));
+    where.replaceChildren(up,
+      chosen ? h("span", {}, "Folder: ", h("strong", {}, chosen)) : h("span", { class: "muted" }, "Media folders: open the one this library holds."));
+    const rows = data.folders.map((f) => {
+      const b = h("button", { class: "folder-picker-row", type: "button", role: "listitem" }, f.name,
+        f.library ? h("span", { class: "faint" }, ` · the ${f.library} library`) : null);
+      b.addEventListener("click", () => open(f.path));
+      return b;
+    });
+    list.replaceChildren(...(rows.length ? rows : [h("p", { class: "muted" }, chosen ? "No folders inside this one." : "This server was given no media folders.")]),
+      ...(data.truncated ? [h("p", { class: "faint" }, "Showing the first 1000 folders.")] : []));
+  };
+
+  const form = h("form", { class: "panel add-user add-library" },
+    h("h3", {}, "Add a library"),
+    h("div", { class: "user-grid" },
+      h("label", { class: "field" }, "Type", kind),
+      h("label", { class: "field" }, "Name", name)),
+    h("div", {}, h("div", { class: "k" }, "Folder"), h("div", { class: "folder-picker" }, where, list)),
+    err,
+    h("div", { class: "actions" }, submit));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (loading || creating || !chosen) return;
+    err.textContent = "";
+    creating = true;
+    submit.disabled = true;
+    try {
+      const lib = await api("/admin/libraries", { method: "POST", body: { name: name.value.trim(), kind: kind.value, root_path: chosen } });
+      toast(lib.last_scan && lib.last_scan.status === "running" ? `Added ${lib.name}, scanning now` : `Added ${lib.name}`);
+      name.value = "";
+      nameTouched = false;
+      creating = false;
+      await open("");
+      redraw();
+    } catch (e2) {
+      creating = false;
+      err.textContent = e2.message;
+      submit.disabled = loading || !chosen;
+    }
+  });
+  open("");
+  return form;
 }
 
 // Titles TMDb could not match, each a link to its Fix Match panel. Nothing is
