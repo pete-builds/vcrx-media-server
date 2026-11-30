@@ -4,15 +4,34 @@
 # addresses allowed below, and the real deployment's addresses stay in the
 # private workspace. Run from anywhere in the repo.
 #
-#   scripts/check-private.sh            check the tracked files
-#   scripts/check-private.sh FILE...    check these files (the control uses this)
+#   scripts/check-private.sh            check every tracked file, and every new
+#                                       file git does not ignore (not yet committed)
+#   scripts/check-private.sh FILE...    check these files, named from where you
+#                                       run it; a missing one is an error, not clean
+#
+# scripts/check-private_test.sh proves each of those can fail.
 set -euo pipefail
+here="$PWD"
 cd "$(git rev-parse --show-toplevel)"
 if [ "$#" -gt 0 ]; then
-  files=("$@")
-else
+  # Named files are read from where the script was run. A name that is not a
+  # file is an error: grep would only warn, and the check would report clean.
   files=()
-  while IFS= read -r -d '' f; do files+=("$f"); done < <(git ls-files -z -- ':!scripts/check-private.sh')
+  for f in "$@"; do
+    case "$f" in /*) ;; *) f="$here/$f" ;; esac
+    if [ ! -f "$f" ]; then
+      echo "check-private: no such file: $f" >&2
+      exit 2
+    fi
+    files+=("$f")
+  done
+else
+  # New files too: a file is public the moment it is pushed, and a check run
+  # before the commit that adds it must not skip it.
+  files=()
+  while IFS= read -r -d '' f; do
+    [ -f "$f" ] && files+=("$f")
+  done < <(git ls-files -z --cached --others --exclude-standard -- ':!scripts/check-private.sh' ':!scripts/check-private_test.sh')
 fi
 fail=0
 # 192.168.0 and .1 are the documentation examples; .16 and .224 name Docker's
