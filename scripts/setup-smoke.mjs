@@ -201,6 +201,34 @@ async function main() {
     return f.querySelector("button[type=submit]").disabled;`);
   if (pending !== true) fail("Add library stayed on while a folder was opening");
 
+  console.log("libraries: opening a folder while Add library is sending does not allow a second send");
+  // The create request is held for a second and a half; meanwhile a folder is
+  // opened (which used to turn the button back on) and the form submitted again.
+  const posts = await evaluate(`
+    const f = document.querySelector(".add-library");
+    for (let t = 0; t < 8000 && !f.querySelector(".folder-picker-where").textContent.endsWith("/Films"); t += 100)
+      await new Promise((ok) => setTimeout(ok, 100));
+    const realFetch = window.fetch;
+    let n = 0;
+    window.fetch = async (url, opts) => {
+      if (String(url).endsWith("/api/v1/admin/libraries") && opts && opts.method === "POST") {
+        n++;
+        await new Promise((ok) => setTimeout(ok, 1500));
+      }
+      return realFetch(url, opts);
+    };
+    f.elements.name.value = "Films again";
+    f.requestSubmit();
+    await new Promise((ok) => setTimeout(ok, 100));
+    [...f.querySelectorAll(".folder-picker-row")].find((b) => b.textContent.startsWith("Test Film")).click();
+    await new Promise((ok) => setTimeout(ok, 600));
+    const offMidway = f.querySelector("button[type=submit]").disabled;
+    f.requestSubmit();
+    await new Promise((ok) => setTimeout(ok, 2500));
+    window.fetch = realFetch;
+    return { n, offMidway };`);
+  if (posts.n !== 1 || !posts.offMidway) fail(`create sends while one was out: ${JSON.stringify(posts)}`);
+
   console.log("setup: once set up, a new browser gets sign-in, not Set up");
   await s("Network.clearBrowserCookies");
   await s("Page.navigate", { url: `${base}/#/setup` });

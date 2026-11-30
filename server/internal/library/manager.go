@@ -178,6 +178,16 @@ func (m *Manager) Schedule(ctx context.Context) {
 			if !m.acquire(l.lib.ID) {
 				continue
 			}
+			// The list was read before this pass's earlier scans, which can take
+			// minutes; a full scan of this library may have run meanwhile.
+			if first[l.lib.ID] {
+				if last, err := m.lastFull(ctx, l.lib.ID); err == nil && last >= start.UnixMilli() {
+					m.release(l.lib.ID)
+					first[l.lib.ID] = false
+					next[l.lib.ID] = time.UnixMilli(last).Add(time.Duration(l.interval) * time.Minute)
+					continue
+				}
+			}
 			_, err := m.s.Scan(ctx, l.lib, Options{Trigger: trigger})
 			m.release(l.lib.ID)
 			if errors.Is(err, ErrScanRunning) {
@@ -223,4 +233,13 @@ func (m *Manager) schedule(ctx context.Context) ([]scheduled, error) {
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+// lastFull is when the library's latest full scan that is running or finished
+// ok started, in Unix ms; 0 when there is none.
+func (m *Manager) lastFull(ctx context.Context, id int64) (int64, error) {
+	var last int64
+	err := m.s.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(started_at), 0) FROM scan_runs
+		WHERE library_id = ? AND path_filter IS NULL AND status IN ('running', 'ok')`, id).Scan(&last)
+	return last, err
 }

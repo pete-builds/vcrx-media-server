@@ -92,6 +92,9 @@ function addLibraryForm(redraw) {
   // that arrives after a later click is dropped.
   let seq = 0;
   let loading = false;
+  // Set while the create request is out, so opening a folder meanwhile cannot
+  // turn Add library back on and send a second one.
+  let creating = false;
 
   const open = async (path) => {
     const mine = ++seq;
@@ -104,14 +107,14 @@ function addLibraryForm(redraw) {
       if (mine !== seq) return;
       loading = false;
       err.textContent = e.message;
-      submit.disabled = !chosen;
+      submit.disabled = !chosen || creating;
       return;
     }
     if (mine !== seq) return;
     loading = false;
     err.textContent = "";
     chosen = data.path;
-    submit.disabled = !chosen;
+    submit.disabled = !chosen || creating;
     if (chosen && !nameTouched) name.value = chosen.split("/").filter(Boolean).pop() || "";
     const up = h("button", { class: "btn btn-small", type: "button", disabled: !chosen }, "Up");
     up.addEventListener("click", () => open(data.parent));
@@ -137,19 +140,22 @@ function addLibraryForm(redraw) {
     h("div", { class: "actions" }, submit));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (loading || !chosen) return;
+    if (loading || creating || !chosen) return;
     err.textContent = "";
+    creating = true;
     submit.disabled = true;
     try {
       const lib = await api("/admin/libraries", { method: "POST", body: { name: name.value.trim(), kind: kind.value, root_path: chosen } });
       toast(lib.last_scan && lib.last_scan.status === "running" ? `Added ${lib.name}, scanning now` : `Added ${lib.name}`);
       name.value = "";
       nameTouched = false;
+      creating = false;
       await open("");
       redraw();
     } catch (e2) {
+      creating = false;
       err.textContent = e2.message;
-      submit.disabled = false;
+      submit.disabled = loading || !chosen;
     }
   });
   open("");

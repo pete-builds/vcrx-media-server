@@ -332,3 +332,43 @@ func TestManagerScheduleFirstPass(t *testing.T) {
 		})
 	}
 }
+
+// The schedule reads the library list before a pass, and one scan can hold the
+// pass for minutes. A full scan of another library that runs and finishes in
+// that time is still that library's first pass.
+func TestManagerScheduleFirstPassDuringAnotherScan(t *testing.T) {
+	e := newEnv(t, KindMovie, "folder", movieTree)
+	emptyRoot := filepath.Join(t.TempDir(), "empty")
+	if err := os.MkdirAll(emptyRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other := addLibrary(t, e.db, "Other", KindMovie, emptyRoot, "folder")
+	e.pr.gate = make(chan struct{}) // the first library's scan waits here; the empty one probes nothing
+	m := NewManager(e.sc, quiet)
+	m.InitialDelay, m.Stagger, m.Tick = time.Minute, 0, 10*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		m.Schedule(ctx)
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	e.clock.advance(2 * time.Minute) // both startup slots are due; the pass starts on the first library
+	waitFor(t, "the first library's startup scan", func() bool { return m.Running(e.lib.ID) })
+	if _, err := m.Start(context.Background(), other.ID, Options{Trigger: "manual"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the other library's own scan", func() bool {
+		return e.count(`SELECT COUNT(*) FROM scan_runs WHERE library_id = ? AND status = 'ok'`, other.ID) == 1
+	})
+	close(e.pr.gate)
+	waitFor(t, "the first library's scan", func() bool {
+		return e.count(`SELECT COUNT(*) FROM scan_runs WHERE library_id = ? AND status = 'ok'`, e.lib.ID) == 1
+	})
+	time.Sleep(150 * time.Millisecond)
+	cancel()
+	<-done
+	if got := e.str(`SELECT group_concat(trigger) FROM scan_runs WHERE library_id = ?`, other.ID); got != "manual" {
+		t.Fatalf("other library runs = %q, want only its own manual scan", got)
+	}
+}

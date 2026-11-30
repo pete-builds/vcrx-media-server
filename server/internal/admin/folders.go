@@ -111,6 +111,13 @@ func listUnder(mr, path string, used map[string]string) (FolderList, error) {
 		return FolderList{}, err
 	}
 	defer func() { _ = root.Close() }()
+	// Stat before opening: opening a named pipe waits for a writer, and a
+	// share can hold one. Only a folder is ever opened.
+	if fi, err := root.Stat(rel); err != nil {
+		return FolderList{}, err
+	} else if !fi.IsDir() {
+		return FolderList{}, ErrNotFolder
+	}
 	dir, err := root.Open(rel)
 	if err != nil {
 		return FolderList{}, err
