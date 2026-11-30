@@ -286,6 +286,11 @@ func TestManagerScheduleFirstPass(t *testing.T) {
 				m.Schedule(ctx)
 				close(done)
 			}()
+			// Stops the schedule even when an assertion below ends the test early.
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
 			<-started // the schedule has its start time; the library's slot is a minute out
 			trigger := "manual"
 			if c.sub != "" {
@@ -356,6 +361,10 @@ func TestManagerScheduleFirstPassDuringAnotherScan(t *testing.T) {
 		m.Schedule(ctx)
 		close(done)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	<-started
 	e.clock.advance(2 * time.Minute) // both startup slots are due; the pass starts on the first library
 	waitFor(t, "the first library's startup scan", func() bool { return m.Running(e.lib.ID) })
@@ -407,6 +416,11 @@ func TestManagerScheduleStartupStillRuns(t *testing.T) {
 				m.Schedule(ctx)
 				close(done)
 			}()
+			// Stops the schedule even when an assertion below ends the test early.
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
 			<-started
 			e.clock.advance(2 * time.Minute)
 			waitFor(t, "the startup scan", func() bool {
