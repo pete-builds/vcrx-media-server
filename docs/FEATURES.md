@@ -141,6 +141,17 @@ The web app has a Podcasts page (add by URL, search when `search` is on, new epi
 
 Because a user types the feed URL, every podcast fetch (feed, artwork, redirects, episode audio) goes through a guard that refuses anything but public internet addresses, checked on the address each connection actually dials. See [SECURITY-AND-PRIVACY.md](SECURITY-AND-PRIVACY.md). `podcasts.allow_hosts` lets named hosts through that guard; it exists only so `scripts/dev-server.sh` can serve a sample feed on loopback, and a real server leaves it empty.
 
+## Live Music Archive (optional)
+
+Off by default. Turn it on in `vcrx.yaml` (or `VCRX_LIVE_MUSIC_ARCHIVE=true`):
+
+```yaml
+live_music_archive:
+  enabled: true
+```
+
+archive.org's Live Music Archive, its collection of live recordings that bands allow to be shared, in the web app: search for a band, pick a year, see each night with its recordings (soundboard, audience, matrix, with archive.org's rating), open one and play it in the music bar, which keeps playing across pages, with next, previous and the queue. The server asks archive.org when someone looks and stores nothing; each track's MP3 copy streams through the server (`GET /api/v1/lma/shows/{id}/tracks/{n}/stream`), byte ranges passed on, so the player seeks and clients never contact archive.org. Nothing is offered for download: many bands allow their soundboards to be streamed only, and archive.org refuses their lossless files. Listening is not kept in Activity. Accounts and household profiles only; invited devices and linked friends' servers get none of it. The TV and phone apps come next (plan step 4).
+
 ## IPTV (in progress, optional)
 
 Channels from M3U playlists you list under `live_tv` in `vcrx.yaml`, read at startup and every 12 hours. VCRX ships no playlist and suggests none; play what you have the right to watch. A playlist URL with an account's password goes in a file named by `m3u_url_file`, and neither it nor any stream URL ever reaches a client. Viewers need the IPTV grant in Settings > Users; admins always have it. Each playlist can name an XMLTV guide (`xmltv`, a URL or file, gzipped or not), read every 6 hours and matched to channels by tvg-id or name: channels list what is on now and next (`GET /api/v1/live/channels`) and `GET /api/v1/live/guide` gives the grid. To watch, `POST /api/v1/live/channels/{id}/watch` returns VCRX's own live HLS playlist: one pull per channel, shared by everyone watching it, video copied and audio converted to AAC, at most `max_streams` (4) channels at once. The web app has an IPTV page with the guide's now and next and a player with channel up and down, and the TV app has the same in an IPTV row (`docs/plans/2026-10-31-live-tv.md`).

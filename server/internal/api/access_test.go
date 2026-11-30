@@ -115,6 +115,21 @@ var noItemRoutes = map[string]string{
 	"DELETE /api/v1/layout/home": "resets the caller's own Home row order, row kinds only",
 }
 
+// externalRoutes take ids that name something outside this server's library
+// (archive.org's Live Music Archive), so no library policy can hide what they
+// read. Each must answer accounts and profiles only, which the walk refuses
+// invited devices and linked servers; the coverage check fails one that
+// answers anyone more. Keep this narrow: an id that names a title, file or
+// stream of this server's own belongs in a probe, never here.
+var externalRoutes = map[string]string{
+	"GET /api/v1/lma/artists":                            "archive.org's band search; TestLMA* cover it",
+	"GET /api/v1/lma/artists/{artist_id}":                "a band's years on archive.org; the id is an archive.org collection",
+	"GET /api/v1/lma/artists/{artist_id}/shows":          "a band's recordings in one year on archive.org",
+	"GET /api/v1/lma/shows/{show_id}":                    "one archive.org recording; the id is an archive.org item in the etree collection",
+	"GET /api/v1/lma/shows/{show_id}/tracks/{n}/stream":  "streams an archive.org track's MP3 copy",
+	"HEAD /api/v1/lma/shows/{show_id}/tracks/{n}/stream": "streams an archive.org track's MP3 copy",
+}
+
 // listParamRoutes take a path parameter that is not an item, version, session
 // or other id the policy can hide, so a list probe (hides) may cover them
 // instead of a 404. Keep this narrow: a route whose parameter names a title,
@@ -860,6 +875,12 @@ func checkCoverage(t *testing.T, routes []route, ps []probe, kind string) {
 		case friendsServers:
 			if friendsServerRoutes[key] == "" {
 				t.Errorf("%s shows friends' servers to the household: add it to friendsServerRoutes, and a probe to TestPeerTitlesFollowTheCallersPolicy that a restricted profile is refused through it", key)
+			}
+			continue
+		}
+		if _, ok := externalRoutes[key]; ok {
+			if rt.access != accounts {
+				t.Errorf("%s reads from outside the library but answers more than accounts and profiles: make it accounts, or probe it", key)
 			}
 			continue
 		}

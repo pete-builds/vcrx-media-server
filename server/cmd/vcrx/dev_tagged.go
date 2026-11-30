@@ -5,13 +5,16 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -146,6 +149,68 @@ func devFeeds(dir, addr string) error {
 	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
 		return fmt.Errorf("dev-feeds listens on loopback only, not %q", addr)
 	}
-	srv := &http.Server{Addr: addr, Handler: http.FileServer(http.Dir(dir)), ReadHeaderTimeout: 10 * time.Second}
+	mux := http.NewServeMux()
+	mux.Handle("/", http.FileServer(http.Dir(dir)))
+	devArchive(mux, filepath.Join(dir, "lma"))
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	return srv.ListenAndServe()
+}
+
+// devArchive answers like archive.org for one invented band, The Harbor
+// Band: its search, metadata and downloads, so the Live Music Archive can be
+// tried and the web smoke test can play a show without the internet. Two
+// recordings of one night (a soundboard marked stream_only and an audience
+// tape), two tracks each, served from dir (t01.mp3, t02.mp3) with Range.
+func devArchive(mux *http.ServeMux, dir string) {
+	const band = "HarborBand"
+	shows := map[string]string{"harbor1999-07-04.sbd": "Soundboard", "harbor1999-07-04.aud": "Audience"}
+	mux.HandleFunc("GET /advancedsearch.php", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		docs := []map[string]any{}
+		switch {
+		case strings.Contains(q, "mediatype:collection"):
+			if strings.Contains(q, "harbor") {
+				docs = append(docs, map[string]any{"identifier": band, "title": "The Harbor Band", "item_count": len(shows)})
+			}
+		case strings.Contains(q, "collection:"+band+" ") && strings.Contains(q, "year:1999"):
+			for _, id := range []string{"harbor1999-07-04.aud", "harbor1999-07-04.sbd"} {
+				docs = append(docs, map[string]any{"identifier": id, "date": "1999-07-04T00:00:00Z", "venue": "Pier Hall",
+					"coverage": "Port Town, ME", "source": shows[id], "avg_rating": 4.5})
+			}
+		case strings.Contains(q, "collection:"+band+" ") && !strings.Contains(q, "year:"):
+			docs = append(docs, map[string]any{"date": "1999-07-04T00:00:00Z", "creator": "The Harbor Band"})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"response": map[string]any{"numFound": len(docs), "docs": docs}})
+	})
+	mux.HandleFunc("GET /metadata/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		w.Header().Set("Content-Type", "application/json")
+		source, ok := shows[id]
+		if !ok {
+			_, _ = w.Write([]byte("{}"))
+			return
+		}
+		colls := []string{band, "etree"}
+		if source == "Soundboard" {
+			colls = append(colls, "stream_only")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"metadata": map[string]any{"identifier": id, "mediatype": "etree", "title": "The Harbor Band Live at Pier Hall on 1999-07-04",
+				"creator": "The Harbor Band", "date": "1999-07-04", "venue": "Pier Hall", "coverage": "Port Town, ME", "source": source,
+				"collection": colls},
+			"files": []map[string]any{
+				{"name": "t01.mp3", "format": "VBR MP3", "title": "Harbor Lights", "track": "1", "length": "00:20"},
+				{"name": "t02.mp3", "format": "VBR MP3", "title": "Low Tide", "track": "2", "length": "00:15"},
+				{"name": "t01.flac", "format": "Flac", "title": "Harbor Lights", "track": "1"},
+			}})
+	})
+	mux.HandleFunc("GET /download/{id}/{file}", func(w http.ResponseWriter, r *http.Request) {
+		file := r.PathValue("file")
+		if _, ok := shows[r.PathValue("id")]; !ok || (file != "t01.mp3" && file != "t02.mp3") {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFile(w, r, filepath.Join(dir, file))
+	})
 }

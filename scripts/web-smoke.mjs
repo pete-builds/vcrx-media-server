@@ -124,7 +124,9 @@ async function main() {
     const libs = (await j("/libraries")).libraries;
     const out = { libs: libs.filter((l) => l.kind !== "music" && l.kind !== "audiobook").map((l) => l.id), movie: null, show: null, direct: null,
       converted: null, transcoded: null, music: null, liveAlbum: null, alacAlbum: null, artist: null, books: null, m4b: null, mp3Book: null };
-    out.podcasts = !!(await j("/me")).podcasts;
+    const me = await j("/me");
+    out.podcasts = !!me.podcasts;
+    out.lma = !!me.live_music_archive;
     for (const l of libs) {
       if (l.kind === "audiobook") {
         out.books = l.id;
@@ -686,6 +688,7 @@ async function main() {
   await music(s, evaluate, press, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
   await audiobooks(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
   await podcasts(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
+  await liveMusicArchive(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
   // Extras: Harbor Lights has a -trailer file and two extras folders, and Quiet
   // Street a theme.mp3 (scripts/dev-server.sh). None may become a title of its
   // own. The film's page shows an Extras row and a Trailer button; the trailer,
@@ -1410,6 +1413,87 @@ async function podcasts(s, evaluate, ids, ex) {
   if (ex.first()) fail("podcasts", `threw: ${ex.first()}`);
 }
 
+// The Live Music Archive, against the invented band "vcrx dev-feeds" serves
+// in place of archive.org (scripts/dev-server.sh): search finds it, its page
+// lists the year's two recordings of one night under one heading, a show
+// lists its MP3 tracks and says the soundboard is stream-only, and pressing a
+// track plays it through VCRX in the music bar, which links back to the show.
+async function liveMusicArchive(s, evaluate, ids, ex) {
+  if (!ids.lma) {
+    fail("lma", "the Live Music Archive is off for this user (run against scripts/dev-server.sh)");
+    return;
+  }
+  const wait = (cond, n = 60) => `for (let i = 0; i < ${n} && !(${cond}); i++) await new Promise((r) => setTimeout(r, 150));`;
+  console.log("lma: search, open a band, open a show, play a track");
+  ex.reset();
+  await s("Page.navigate", { url: `${base}/#/lma` });
+  const none = await evaluate(`${wait(`document.querySelector(".lma-search input")`)}
+    const input = document.querySelector(".lma-search input");
+    if (!input) return null;
+    input.value = "no such band";
+    document.querySelector(".lma-search").requestSubmit();
+    ${wait(`location.hash.includes("q=no") && document.querySelector(".lma-page .empty")`)}
+    return { hash: location.hash, empty: document.querySelector(".lma-page .empty")?.textContent || "",
+      nav: [...document.querySelectorAll("#nav a")].some((a) => a.getAttribute("href") === "#/lma") };`);
+  if (!none) {
+    fail("lma", "the Live Music Archive page has no search box");
+    return;
+  }
+  if (!none.empty.includes("No band")) fail("lma", `a search with no match shows ${JSON.stringify(none)}`);
+  if (!none.nav) fail("lma", "the top bar has no Live Music link");
+  const band = await evaluate(`const input = document.querySelector(".lma-search input");
+    input.value = "Harbor";
+    document.querySelector(".lma-search").requestSubmit();
+    ${wait(`document.querySelector(".lma-list .lma-row")`)}
+    const row = document.querySelector(".lma-list .lma-row");
+    if (!row) return null;
+    const text = row.textContent;
+    row.click();
+    ${wait(`location.hash.startsWith("#/lma/artist/") && document.querySelector(".lma-night")`)}
+    return { text, hash: location.hash, h1: document.querySelector(".lma-page h1")?.textContent || "",
+      year: document.querySelector(".lma-year")?.value || "",
+      nights: [...document.querySelectorAll(".lma-night h2")].map((e) => e.textContent),
+      recordings: [...document.querySelectorAll(".lma-night .lma-row")].map((e) => e.textContent) };`);
+  if (!band) {
+    fail("lma", "searching for Harbor listed no band");
+    return;
+  }
+  if (!band.text.startsWith("The Harbor Band") || band.hash !== "#/lma/artist/HarborBand" || band.h1 !== "The Harbor Band" || band.year !== "1999")
+    fail("lma", `the band page: ${JSON.stringify(band)}`);
+  if (band.nights.length !== 1 || band.nights[0] !== "1999-07-04 · Pier Hall · Port Town, ME" || band.recordings.length !== 2)
+    fail("lma", `the year lists ${JSON.stringify(band)}`);
+  const show = await evaluate(`const row = [...document.querySelectorAll(".lma-night .lma-row")].find((e) => e.textContent.startsWith("Soundboard"));
+    if (!row) return null;
+    row.click();
+    ${wait(`location.hash.startsWith("#/lma/show/") && document.querySelector(".lma-track")`)}
+    return { hash: location.hash, h1: document.querySelector(".lma-show h1")?.textContent || "",
+      tracks: [...document.querySelectorAll(".lma-track .lma-title")].map((e) => e.textContent),
+      streamOnly: !!document.querySelector(".lma-show .faint") };`);
+  if (!show) {
+    fail("lma", "the band page has no Soundboard recording to open");
+    return;
+  }
+  if (show.hash !== "#/lma/show/harbor1999-07-04.sbd" || show.h1 !== "1999-07-04 · Pier Hall" || show.tracks.join("|") !== "Harbor Lights|Low Tide" || !show.streamOnly)
+    fail("lma", `the show page: ${JSON.stringify(show)}`);
+  const played = await evaluate(`document.querySelectorAll(".lma-track")[1].click();
+    const playing = () => [...document.querySelectorAll("audio")].find((a) => a.getAttribute("src") && !a.paused && a.currentTime > 0.5);
+    ${wait(`playing()`, 80)}
+    const a = playing();
+    const bar = document.getElementById("music-bar");
+    return { src: a ? a.getAttribute("src") : "", t: a ? a.currentTime : -1, title: bar?.querySelector(".mb-title")?.textContent || "",
+      titleHref: bar?.querySelector(".mb-title")?.getAttribute("href") || "", artist: bar?.querySelector(".mb-artist")?.textContent || "",
+      current: document.querySelector(".lma-track.is-current .lma-title")?.textContent || "" };`);
+  if (played.t <= 0.5) fail("lma", `the track did not play: ${JSON.stringify(played)}`);
+  if (played.src !== "/api/v1/lma/shows/harbor1999-07-04.sbd/tracks/2/stream") fail("lma", `the track played from ${played.src}, not through VCRX`);
+  if (played.title !== "Low Tide" || played.titleHref !== "#/lma/show/harbor1999-07-04.sbd" || played.artist !== "The Harbor Band")
+    fail("lma", `the music bar shows ${JSON.stringify(played)}`);
+  if (played.current !== "Low Tide") fail("lma", `the show marks ${JSON.stringify(played.current)} as playing`);
+  console.log(`  playing "${played.title}" at ${played.t.toFixed(1)} s`);
+  await evaluate(`const b = document.querySelector("#music-bar .mb-btn[aria-label^='Stop']"); if (b) b.click();
+    await new Promise((r) => setTimeout(r, 500));`);
+  if (ex.first()) fail("lma", `threw: ${ex.first()}`);
+}
+
 const safariUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
 async function hlsPlayer(s, evaluate, ids) {
@@ -2100,5 +2184,5 @@ if (failures.length) {
 console.log("\nweb-smoke: every page, every playback path (HLS included), Continue Watching removal, search as you type, the shortcuts list, " +
   "the Home feature and rows, Customize Home, season tabs, the manifest and icons, the phone tab bar and Back, the History section, the trailer, extras and theme music, " +
   "Skip Intro and Next Episode, the invite and pairing loop, lending a tape, music (playing across pages, gapless hand-over, Space), audiobooks (chapters, speed, saved place, Continue listening), " +
-  "podcasts (subscribe by URL, play through VCRX, speed, saved place)" +
+  "podcasts (subscribe by URL, play through VCRX, speed, saved place), the Live Music Archive (search, a band's year, a show, a track through VCRX)" +
   (peer ? ", and linking, badging, playing and unlinking a friend's server" : "") + " passed");

@@ -20,6 +20,7 @@ import { installShortcuts } from "./shortcuts.js";
 import { musicLibraryView, musicArtistView, musicAlbumView } from "./views/music.js";
 import { audiobookLibraryView, audiobookView } from "./views/audiobooks.js";
 import { podcastsView, podcastShowView } from "./views/podcasts.js";
+import { lmaView, lmaArtistView, lmaShowView } from "./views/lma.js";
 import { installMusicPlayer, clear as clearMusic } from "./music/player.js";
 import { pickerView, drawProfileButton } from "./views/profiles.js";
 import { pairView, inviteView } from "./views/devices.js";
@@ -52,6 +53,9 @@ const routes = [
   [/^\/audiobooks\/book\/(\d+)$/, () => audiobookView],
   [/^\/podcasts$/, () => podcastsView],
   [/^\/podcasts\/show\/(\d+)$/, () => podcastShowView],
+  [/^\/lma$/, () => lmaView],
+  [/^\/lma\/artist\/([^/]+)$/, () => lmaArtistView],
+  [/^\/lma\/show\/([^/]+)$/, () => lmaShowView],
   [/^\/profiles$/, () => pickerView],
   [/^\/pair\/([A-Za-z-]{1,16})$/, () => pairView],
   [/^\/invite\/([A-Za-z2-7-]{16,64})$/, () => inviteView],
@@ -168,6 +172,7 @@ export function drawNav() {
   for (const lib of state.libraries) links.push(h("a", { class: "nav-link", href: libraryHref(lib) }, lib.name));
   if (state.me && state.me.live_tv) links.push(h("a", { class: "nav-link", href: "#/live" }, "IPTV"));
   if (state.me && state.me.podcasts) links.push(h("a", { class: "nav-link", href: "#/podcasts" }, "Podcasts"));
+  if (state.me && state.me.live_music_archive) links.push(h("a", { class: "nav-link", href: "#/lma" }, "Live Music"));
   if (state.me && state.me.is_admin) links.push(h("a", { class: "nav-link", href: "#/activity" }, "Activity"));
   // On a phone the top bar has no room for Settings, so the menu carries it.
   links.push(h("a", { class: "nav-link nav-phone-only", href: "#/settings" }, "Settings"));
@@ -199,6 +204,7 @@ function drawTabs() {
   const rest = libs.filter((l) => !picked.includes(l)).map((l) => h("a", { class: "sheet-link", href: libraryHref(l) }, libIcon(l), l.name));
   if (state.me && state.me.live_tv) rest.push(h("a", { class: "sheet-link", href: "#/live" }, icon("tv"), "IPTV"));
   if (state.me && state.me.podcasts) rest.push(h("a", { class: "sheet-link", href: "#/podcasts" }, icon("podcast"), "Podcasts"));
+  if (state.me && state.me.live_music_archive) rest.push(h("a", { class: "sheet-link", href: "#/lma" }, icon("music"), "Live Music Archive"));
   if (state.me && state.me.is_admin) rest.push(h("a", { class: "sheet-link", href: "#/activity" }, icon("activity"), "Activity"));
   rest.push(h("a", { class: "sheet-link", href: "#/settings" }, icon("settings"), "Settings"));
   document.querySelector("#more-sheet nav").replaceChildren(...rest);

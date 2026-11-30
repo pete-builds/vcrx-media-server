@@ -48,6 +48,7 @@ import (
 	"github.com/pete-builds/vcrx-media-server/server/internal/invites"
 	"github.com/pete-builds/vcrx-media-server/server/internal/library"
 	"github.com/pete-builds/vcrx-media-server/server/internal/live"
+	"github.com/pete-builds/vcrx-media-server/server/internal/lma"
 	"github.com/pete-builds/vcrx-media-server/server/internal/loans"
 	"github.com/pete-builds/vcrx-media-server/server/internal/markers"
 	"github.com/pete-builds/vcrx-media-server/server/internal/music"
@@ -484,6 +485,17 @@ func serve() error {
 		go pods.Run(ctx)
 		srv.Podcasts = &api.Podcasts{Service: pods}
 		log.Info("podcasts on", "search", cfg.Podcasts.Search)
+	}
+	// Live Music Archive: off unless live_music_archive.enabled. archive.org is
+	// read through the podcasts guard: public addresses only, redirects rechecked.
+	if lmaCfg := cfg.LiveMusicArchive; lmaCfg.Enabled {
+		archive := lma.New(lmaCfg.BaseURL, podcasts.Guard{AllowHosts: lmaCfg.AllowHosts})
+		archive.UserAgent = "VCRX/" + version + " (live music archive)"
+		if lmaCfg.BaseURL != "" || len(lmaCfg.AllowHosts) > 0 {
+			log.Warn("live_music_archive.base_url or allow_hosts is set; for development only", "base_url", lmaCfg.BaseURL, "hosts", lmaCfg.AllowHosts)
+		}
+		srv.LMA = archive
+		log.Info("live music archive on")
 	}
 	srv.MarkerHours = markerHours
 	if markerJob != nil {
