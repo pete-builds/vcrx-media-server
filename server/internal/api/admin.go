@@ -54,8 +54,12 @@ func (s *Server) adminFolders(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "That folder is not under a media folder this server was given.")
 	case errors.Is(err, fs.ErrNotExist):
 		writeError(w, http.StatusNotFound, "not_found", "No such folder.")
+	case errors.Is(err, admin.ErrNotFolder):
+		writeError(w, http.StatusBadRequest, "bad_request", "That is a file, not a folder.")
+	case errors.Is(err, fs.ErrPermission):
+		writeError(w, http.StatusBadRequest, "bad_request", "The server is not allowed to open that folder.")
 	case err != nil:
-		writeError(w, http.StatusBadRequest, "bad_request", "That folder cannot be opened.")
+		s.internal(w, r, err)
 	default:
 		writeJSON(w, http.StatusOK, list)
 	}

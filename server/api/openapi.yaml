@@ -1651,8 +1651,9 @@ paths:
       description: >-
         With no path, lists the media roots themselves. With a path, lists that
         folder's subfolders: never files, dot folders or NAS system folders, and
-        a symlink only when it leads to a folder inside the same media root. At
-        most 1000 are listed; truncated says when more exist.
+        a symlink only when it is relative and leads to a folder inside the same
+        media root. A media root that is missing is skipped. At most 1000 are
+        listed; truncated says when more exist.
       parameters:
         - { name: path, in: query, schema: { type: string }, description: Absolute folder under a media root. }
       responses:
@@ -1679,6 +1680,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
   /api/v1/admin/scans:
     get:
       operationId: adminListScans

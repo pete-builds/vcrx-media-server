@@ -27,7 +27,17 @@ func TestAdminAddLibraryFromWebApp(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(media, "escape")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(media, "Music"), filepath.Join(media, "also-music")); err != nil {
+	// A relative symlink to a folder in the same root is listed. An absolute
+	// one is not, even pointing inside: the listing goes through os.Root, which
+	// never follows an absolute link, and in a container those name host paths.
+	if err := os.Symlink("Music", filepath.Join(media, "also-music")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(media, "Music"), filepath.Join(media, "abs-music")); err != nil {
+		t.Fatal(err)
+	}
+	// A symlink to a file is not a folder, even inside the root.
+	if err := os.Symlink("loose.mkv", filepath.Join(media, "file-link")); err != nil {
 		t.Fatal(err)
 	}
 	type list struct {
@@ -69,6 +79,11 @@ func TestAdminAddLibraryFromWebApp(t *testing.T) {
 		get(bad, 400)
 	}
 	get(filepath.Join(media, "nope"), 404)
+	get(filepath.Join(media, "loose.mkv"), 400)
+	// Through a symlink out of the root, a missing path answers as an existing
+	// one does, so the picker cannot tell an admin what exists outside.
+	get(filepath.Join(media, "escape", "media"), 400)
+	get(filepath.Join(media, "escape", "no-such-folder"), 400)
 	if r := f.do("GET", "/api/v1/admin/folders", f.friendTok, nil); r.code != 403 {
 		t.Fatalf("non-admin: %d", r.code)
 	}
@@ -90,4 +105,9 @@ func TestAdminAddLibraryFromWebApp(t *testing.T) {
 	if l := get(media, 200); l.Folders[2].Library != "Music" {
 		t.Fatalf("Music not marked as a library: %+v", l.Folders)
 	}
+	// A database failure is the server's error, not a bad request.
+	if _, err := f.db.Exec(`ALTER TABLE libraries RENAME TO libraries_gone`); err != nil {
+		t.Fatal(err)
+	}
+	get(media, 500)
 }

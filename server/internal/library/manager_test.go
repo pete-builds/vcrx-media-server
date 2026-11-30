@@ -258,29 +258,77 @@ func TestRealFFprobe(t *testing.T) {
 	}
 }
 
-// A library whose first scan is already running when the schedule first sees
-// it (one just added in the web app) is not scanned again when that finishes.
-func TestManagerScheduleSkipsRunningFirstScan(t *testing.T) {
-	e := newEnv(t, KindMovie, "folder", movieTree)
-	e.pr.gate = make(chan struct{})
-	m := NewManager(e.sc, quiet)
-	m.InitialDelay, m.Stagger, m.Tick = 0, 0, 20*time.Millisecond
-	if _, err := m.Start(context.Background(), e.lib.ID, Options{Trigger: "manual"}); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		m.Schedule(ctx)
-		close(done)
-	}()
-	time.Sleep(100 * time.Millisecond)
-	close(e.pr.gate)
-	waitFor(t, "the manual scan", func() bool { return !m.Running(e.lib.ID) })
-	time.Sleep(200 * time.Millisecond)
-	cancel()
-	<-done
-	if n := e.count(`SELECT COUNT(*) FROM scan_runs`); n != 1 {
-		t.Fatalf("%d runs, want only the manual one", n)
+// The schedule's first pass over a library is its full scan since this server
+// started, whoever ran it: a library added in the web app is scanned the moment
+// it exists, and the schedule must not repeat that whether it has finished or
+// is still running when the slot comes due. A scan of one folder is not a
+// first pass, so the startup scan still follows it.
+func TestManagerScheduleFirstPass(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		sub     string
+		running bool
+		want    string
+	}{
+		{"full scan finished", "", false, "manual"},
+		{"full scan running", "", true, "manual"},
+		{"folder scan running", "Night of the Living Dead (1968)", true, "webhook,startup"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, KindMovie, "folder", movieTree)
+			m := NewManager(e.sc, quiet)
+			m.InitialDelay, m.Stagger, m.Tick = time.Minute, 0, 10*time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				m.Schedule(ctx)
+				close(done)
+			}()
+			time.Sleep(50 * time.Millisecond) // the schedule has seen the library; its slot is a minute out
+			trigger := "manual"
+			if c.sub != "" {
+				trigger = "webhook"
+			}
+			if c.running {
+				e.pr.gate = make(chan struct{})
+			}
+			if _, err := m.Start(context.Background(), e.lib.ID, Options{Trigger: trigger, SubPath: c.sub}); err != nil {
+				t.Fatal(err)
+			}
+			if !c.running {
+				waitFor(t, "the first scan", func() bool { return !m.Running(e.lib.ID) })
+			}
+			e.clock.advance(2 * time.Minute) // the startup slot is due
+			time.Sleep(100 * time.Millisecond)
+			if c.running {
+				close(e.pr.gate)
+			}
+			wantRuns := len(strings.Split(c.want, ","))
+			waitFor(t, "the expected runs", func() bool {
+				return e.count(`SELECT COUNT(*) FROM scan_runs WHERE status = 'ok'`) == wantRuns
+			})
+			time.Sleep(100 * time.Millisecond) // room for a repeat scan, if the schedule were going to run one
+			cancel()
+			<-done
+			var got []string
+			rows, err := e.db.Query(`SELECT trigger FROM scan_runs ORDER BY id`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var tr string
+				if err := rows.Scan(&tr); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, tr)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Join(got, ",") != c.want {
+				t.Fatalf("runs %v, want %s", got, c.want)
+			}
+		})
 	}
 }

@@ -182,6 +182,25 @@ async function main() {
   const marked = await rows();
   if (!marked.some((r) => r.startsWith("Films") && r.includes("the Films library"))) fail(`Films not marked as in use: ${JSON.stringify(marked)}`);
 
+  console.log("libraries: the form keeps focus through a redraw, and waits for a folder to open");
+  // Scan now redraws the tab, as the 3 second poll during a scan does. A
+  // script click leaves focus where it was, in the name box being typed in.
+  const kept = await evaluate(`
+    const f = document.querySelector(".add-library");
+    f.elements.name.focus();
+    f.elements.name.value = "typing";
+    const scan = [...document.querySelectorAll("table.list tbody tr")].find((r) => r.textContent.startsWith("Films")).querySelector("button");
+    scan.click();
+    await new Promise((ok) => setTimeout(ok, 1500));
+    return { focused: document.activeElement === f.elements.name, value: f.elements.name.value, attached: f.isConnected };`);
+  if (!kept.focused || kept.value !== "typing" || !kept.attached) fail(`form after a redraw: ${JSON.stringify(kept)}`);
+  const pending = await evaluate(`
+    const f = document.querySelector(".add-library");
+    const row = [...f.querySelectorAll(".folder-picker-row")].find((b) => b.textContent.startsWith("Films"));
+    row.click();
+    return f.querySelector("button[type=submit]").disabled;`);
+  if (pending !== true) fail("Add library stayed on while a folder was opening");
+
   console.log("setup: once set up, a new browser gets sign-in, not Set up");
   await s("Network.clearBrowserCookies");
   await s("Page.navigate", { url: `${base}/#/setup` });

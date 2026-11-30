@@ -15,7 +15,7 @@ import (
 
 // maxFolders caps one listing, so a folder of loose files cannot make a page
 // thousands of rows long; Truncated says when it bit.
-const maxFolders = 1000
+var maxFolders = 1000
 
 // Folder is one directory an admin can pick as a library's root.
 type Folder struct {
@@ -68,41 +68,78 @@ func (a *Admin) Folders(ctx context.Context, path string) (FolderList, error) {
 		return FolderList{}, fmt.Errorf("%s: %w", path, ErrNotUnderRoot)
 	}
 	path = filepath.Clean(path)
-	root, real := "", ""
+	// Each listing goes through an os.Root opened on the media root, so no
+	// symlink, including one swapped in while this runs, leads outside it, and
+	// a path that escapes answers the same whether its target exists or not.
+	// A root that is missing (an unmounted drive) is skipped, not fatal.
+	missing := false
 	for _, mr := range a.MediaRoots {
-		if p, err := fsafe.ResolveUnder(mr, path); err == nil {
-			root, real = mr, p
-			break
-		} else if errors.Is(err, fs.ErrNotExist) {
+		if !fsafe.Within(mr, path) {
+			continue
+		}
+		out, err := listUnder(mr, path, used)
+		if err == nil {
+			return out, nil
+		}
+		if errors.Is(err, ErrNotFolder) || errors.Is(err, fs.ErrPermission) {
 			return FolderList{}, err
 		}
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, rootErr := os.Stat(mr); rootErr == nil {
+				missing = true
+			}
+		}
 	}
-	if root == "" {
-		return FolderList{}, fmt.Errorf("%s: %w", path, ErrNotUnderRoot)
+	if missing {
+		return FolderList{}, fmt.Errorf("%s: %w", path, fs.ErrNotExist)
 	}
-	entries, err := os.ReadDir(real)
+	return FolderList{}, fmt.Errorf("%s: %w", path, ErrNotUnderRoot)
+}
+
+// ErrNotFolder is a path under a media root that is a file, not a folder.
+var ErrNotFolder = errors.New("not a folder")
+
+// listUnder lists the folders in path, which lies under the media root mr by
+// name, without leaving mr.
+func listUnder(mr, path string, used map[string]string) (FolderList, error) {
+	rel, err := filepath.Rel(mr, path)
+	if err != nil {
+		return FolderList{}, ErrNotUnderRoot
+	}
+	root, err := os.OpenRoot(mr)
 	if err != nil {
 		return FolderList{}, err
 	}
+	defer func() { _ = root.Close() }()
+	dir, err := root.Open(rel)
+	if err != nil {
+		return FolderList{}, err
+	}
+	defer func() { _ = dir.Close() }()
+	if fi, err := dir.Stat(); err != nil {
+		return FolderList{}, err
+	} else if !fi.IsDir() {
+		return FolderList{}, ErrNotFolder
+	}
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return FolderList{}, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	out := FolderList{Path: path, Folders: []Folder{}}
-	if path != root {
+	if path != mr {
 		out.Parent = filepath.Dir(path)
 	}
 	for _, e := range entries {
 		if skipFolder(e.Name()) {
 			continue
 		}
-		child := filepath.Join(path, e.Name())
 		if !e.IsDir() {
 			// A symlink counts only when it leads to a folder inside the same root.
 			if e.Type()&fs.ModeSymlink == 0 {
 				continue
 			}
-			p, err := fsafe.ResolveUnder(root, child)
-			if err != nil {
-				continue
-			}
-			if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+			if fi, err := root.Stat(filepath.Join(rel, e.Name())); err != nil || !fi.IsDir() {
 				continue
 			}
 		}
@@ -110,6 +147,7 @@ func (a *Admin) Folders(ctx context.Context, path string) (FolderList, error) {
 			out.Truncated = true
 			break
 		}
+		child := filepath.Join(path, e.Name())
 		out.Folders = append(out.Folders, Folder{Name: e.Name(), Path: child, Library: used[child]})
 	}
 	sort.Slice(out.Folders, func(i, j int) bool {

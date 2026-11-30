@@ -8,16 +8,19 @@ import { state } from "../app.js";
 // Libraries: scan now, last scan, history.
 export async function librariesTab(body) {
   let timer = null;
-  // Built once, so the redraw every few seconds during a scan keeps what the
-  // admin has typed and where they are in the folders.
-  const addForm = addLibraryForm(() => draw());
+  // The add form is built and placed once, between two parts the redraw every
+  // few seconds during a scan refreshes, so it never leaves the page: what the
+  // admin typed, where they are in the folders, and keyboard focus all stay.
+  const top = h("div", {});
+  const bottom = h("div", {});
   const draw = async () => {
     let libs, scans, unmatched, unplayable;
     try {
       [libs, scans, unmatched, unplayable] = await Promise.all([api("/admin/libraries"), api("/admin/scans?limit=15"),
         api("/admin/metadata/unmatched").catch(() => null), api("/admin/scans/unplayable").catch(() => null)]);
     } catch (e) {
-      body.replaceChildren(errorBox("Could not load libraries", e.message));
+      top.replaceChildren(errorBox("Could not load libraries", e.message));
+      bottom.replaceChildren();
       return;
     }
     const running = libs.libraries.some((l) => l.last_scan && l.last_scan.status === "running");
@@ -25,7 +28,7 @@ export async function librariesTab(body) {
     if (running) timer = setTimeout(draw, 3000);
     const names = Object.fromEntries(libs.libraries.map((l) => [l.id, l.name]));
     // replaceChildren writes null as the text "null"; drop the empty sections.
-    body.replaceChildren(...[
+    top.replaceChildren(...[
       libs.libraries.length ? null : h("p", { class: "muted" }, "No libraries yet. Add your first one below."),
       libs.libraries.length && h("table", { class: "list" },
         h("thead", {}, h("tr", {}, ["Library", "Type", "Titles", "Folder", "Last scan", ""].map((c, i) => h("th", { class: i === 2 ? "num" : "" }, c)))),
@@ -48,8 +51,8 @@ export async function librariesTab(body) {
             h("td", { class: "faint" }, l.root_path),
             h("td", {}, scanSummary(l.last_scan)),
             h("td", {}, btn));
-        }))),
-      addForm,
+        })))].filter(Boolean));
+    bottom.replaceChildren(...[
       unmatchedSection(unmatched),
       unplayableSection(unplayable, names),
       h("section", { class: "section" }, h("h2", {}, "Recent scans"),
@@ -64,6 +67,7 @@ export async function librariesTab(body) {
             [s.files_seen, s.files_added, s.files_changed, s.files_missing, s.files_failed].map((n) => h("td", { class: "num" }, n)))))) :
           h("p", { class: "muted" }, "No scans yet."))].filter(Boolean));
   };
+  body.replaceChildren(top, addLibraryForm(() => draw()), bottom);
   await draw();
   return () => clearTimeout(timer);
 }
@@ -83,15 +87,28 @@ function addLibraryForm(redraw) {
   const list = h("div", { class: "folder-picker-list", role: "list" });
   const submit = h("button", { class: "btn btn-primary", type: "submit", disabled: true }, "Add library");
   let chosen = "";
+  // Each folder opened gets a number. Add library stays off while one is
+  // loading, so a slow share cannot add the folder before it, and an answer
+  // that arrives after a later click is dropped.
+  let seq = 0;
+  let loading = false;
 
   const open = async (path) => {
+    const mine = ++seq;
+    loading = true;
+    submit.disabled = true;
     let data;
     try {
       data = await api(`/admin/folders${path ? `?path=${encodeURIComponent(path)}` : ""}`);
     } catch (e) {
+      if (mine !== seq) return;
+      loading = false;
       err.textContent = e.message;
+      submit.disabled = !chosen;
       return;
     }
+    if (mine !== seq) return;
+    loading = false;
     err.textContent = "";
     chosen = data.path;
     submit.disabled = !chosen;
@@ -120,6 +137,7 @@ function addLibraryForm(redraw) {
     h("div", { class: "actions" }, submit));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (loading || !chosen) return;
     err.textContent = "";
     submit.disabled = true;
     try {

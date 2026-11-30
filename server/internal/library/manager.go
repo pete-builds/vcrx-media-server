@@ -158,6 +158,13 @@ func (m *Manager) Schedule(ctx context.Context) {
 				next[l.lib.ID] = start.Add(m.InitialDelay + time.Duration(i)*m.Stagger)
 				first[l.lib.ID] = true
 			}
+			// A full scan of the library that started while this server runs, as
+			// the first scan of one added in the web app does, is its first pass:
+			// the schedule does not repeat it. A scan of one folder never counts.
+			if first[l.lib.ID] && l.lastFull >= start.UnixMilli() {
+				first[l.lib.ID] = false
+				next[l.lib.ID] = time.UnixMilli(l.lastFull).Add(time.Duration(l.interval) * time.Minute)
+			}
 			if ctx.Err() != nil {
 				return
 			}
@@ -169,13 +176,6 @@ func (m *Manager) Schedule(ctx context.Context) {
 				trigger = "startup"
 			}
 			if !m.acquire(l.lib.ID) {
-				// A library's first slot is taken by a scan already running, as when
-				// one added in the web app is scanned the moment it exists: that
-				// scan is its first, so the schedule does not repeat it on finishing.
-				if first[l.lib.ID] {
-					first[l.lib.ID] = false
-					next[l.lib.ID] = m.s.now().Add(time.Duration(l.interval) * time.Minute)
-				}
 				continue
 			}
 			_, err := m.s.Scan(ctx, l.lib, Options{Trigger: trigger})
@@ -200,10 +200,16 @@ func (m *Manager) Schedule(ctx context.Context) {
 type scheduled struct {
 	lib      Library
 	interval int
+	// lastFull is when the latest full scan (no folder filter) that is running
+	// or finished ok started, in Unix ms; 0 when there is none.
+	lastFull int64
 }
 
 func (m *Manager) schedule(ctx context.Context) ([]scheduled, error) {
-	rows, err := m.s.DB.QueryContext(ctx, `SELECT id, name, kind, root_path, grouping, scan_interval_minutes FROM libraries ORDER BY id`)
+	rows, err := m.s.DB.QueryContext(ctx, `SELECT id, name, kind, root_path, grouping, scan_interval_minutes,
+			COALESCE((SELECT MAX(r.started_at) FROM scan_runs r WHERE r.library_id = libraries.id
+				AND r.path_filter IS NULL AND r.status IN ('running', 'ok')), 0)
+		FROM libraries ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +217,7 @@ func (m *Manager) schedule(ctx context.Context) ([]scheduled, error) {
 	var out []scheduled
 	for rows.Next() {
 		var s scheduled
-		if err := rows.Scan(&s.lib.ID, &s.lib.Name, &s.lib.Kind, &s.lib.RootPath, &s.lib.Grouping, &s.interval); err != nil {
+		if err := rows.Scan(&s.lib.ID, &s.lib.Name, &s.lib.Kind, &s.lib.RootPath, &s.lib.Grouping, &s.interval, &s.lastFull); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
