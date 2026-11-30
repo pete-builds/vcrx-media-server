@@ -117,9 +117,12 @@ jobs:
             exit 1
           }
 
+  # Announced only once the image pulls without a login: a release page whose
+  # image a server cannot pull is a broken release. After making a new package
+  # public, re-run the failed jobs and this one follows.
   github-release:
     name: GitHub release
-    needs: publish
+    needs: [publish, anonymous-pull]
     runs-on: ubuntu-latest
     permissions:
       contents: write
