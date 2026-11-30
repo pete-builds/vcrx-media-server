@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -69,6 +70,9 @@ type cached struct {
 }
 
 const (
+	// minYear and maxYear bound the years a band's recordings are listed by.
+	minYear    = 1900
+	maxYear    = 2200
 	cacheTTL   = time.Hour
 	cacheSize  = 256
 	maxResults = 20
@@ -163,7 +167,15 @@ func (c *Client) search(ctx context.Context, q string, fields []string, sortBy s
 	return out.Response.Docs, out.Response.NumFound, nil
 }
 
+// lookupTimeout bounds a whole search or metadata read, body included: the
+// guard's client limits only connecting and the wait for headers, so an
+// answer that stalls part way would otherwise hold the page until the
+// browser gave up. Streams have no such limit; a track plays for minutes.
+var lookupTimeout = 30 * time.Second
+
 func (c *Client) getJSON(ctx context.Context, u string, into any) error {
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err
@@ -224,7 +236,9 @@ func (c *Client) Years(ctx context.Context, artist string) (ArtistYears, error) 
 		return ArtistYears{}, ErrNotFound
 	}
 	out := ArtistYears{ID: artist}
-	q := "collection:" + artist + " AND mediatype:etree"
+	// Only dated recordings in the years Shows answers: an undated one would
+	// sort to an end and make the year picker useless.
+	q := "collection:" + artist + " AND mediatype:etree AND date:[" + strconv.Itoa(minYear) + "-01-01 TO " + strconv.Itoa(maxYear) + "-12-31]"
 	for i, order := range []string{"date asc", "date desc"} {
 		docs, _, err := c.search(ctx, q, []string{"date", "creator"}, order, 1)
 		if err != nil {
@@ -233,7 +247,10 @@ func (c *Client) Years(ctx context.Context, artist string) (ArtistYears, error) 
 		if len(docs) == 0 {
 			return ArtistYears{}, ErrNotFound
 		}
-		y, _ := strconv.Atoi(firstN(str(docs[0]["date"]), 4))
+		y, err := strconv.Atoi(firstN(str(docs[0]["date"]), 4))
+		if err != nil || y < minYear || y > maxYear {
+			return ArtistYears{}, fmt.Errorf("%w: a recording dated %q", ErrUpstream, str(docs[0]["date"]))
+		}
 		if i == 0 {
 			out.FirstYear = y
 		} else {
@@ -251,7 +268,7 @@ func (c *Client) Years(ctx context.Context, artist string) (ArtistYears, error) 
 
 // Shows lists an artist's recordings in one year, in date order.
 func (c *Client) Shows(ctx context.Context, artist string, year int) ([]Recording, error) {
-	if !ValidID(artist) || year < 1900 || year > 2200 {
+	if !ValidID(artist) || year < minYear || year > maxYear {
 		return nil, ErrNotFound
 	}
 	q := "collection:" + artist + " AND mediatype:etree AND year:" + strconv.Itoa(year)
@@ -331,12 +348,24 @@ func (c *Client) show(ctx context.Context, id string) (Show, []string, error) {
 		}
 		mp3s = append(mp3s, file{name: f.Name, title: f.Title, track: num(f.Track), length: seconds(str(f.Length))})
 	}
-	sort.SliceStable(mp3s, func(i, j int) bool {
-		a, b := mp3s[i], mp3s[j]
-		if a.track != b.track && a.track > 0 && b.track > 0 {
-			return a.track < b.track
+	// One order for the whole recording: by track number when every track has
+	// one and no two share it, else by file name, which tapers number in play
+	// order (gd77-05-08d1t01.mp3, d2t01 ...), so a set whose numbers restart on
+	// each disc still plays disc by disc.
+	byTrack := true
+	seen := map[int]bool{}
+	for _, f := range mp3s {
+		if f.track <= 0 || seen[f.track] {
+			byTrack = false
+			break
 		}
-		return a.name < b.name
+		seen[f.track] = true
+	}
+	sort.SliceStable(mp3s, func(i, j int) bool {
+		if byTrack {
+			return mp3s[i].track < mp3s[j].track
+		}
+		return mp3s[i].name < mp3s[j].name
 	})
 	files := make([]string, len(mp3s))
 	for i, f := range mp3s {
@@ -446,6 +475,15 @@ func num(raw json.RawMessage) int {
 
 func flt(raw json.RawMessage) float64 {
 	f, _ := strconv.ParseFloat(str(raw), 64)
+	return finite(f)
+}
+
+// finite turns NaN and the infinities, which strconv accepts and JSON cannot
+// carry, into 0, as for a missing value.
+func finite(f float64) float64 {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
 	return f
 }
 
@@ -454,7 +492,7 @@ func flt(raw json.RawMessage) float64 {
 func seconds(s string) float64 {
 	if !strings.Contains(s, ":") {
 		f, _ := strconv.ParseFloat(s, 64)
-		return f
+		return finite(f)
 	}
 	var total float64
 	for _, p := range strings.Split(s, ":") {
@@ -464,7 +502,7 @@ func seconds(s string) float64 {
 		}
 		total = total*60 + f
 	}
-	return total
+	return finite(total)
 }
 
 func contains(list []string, want string) bool {

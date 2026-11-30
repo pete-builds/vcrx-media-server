@@ -236,3 +236,89 @@ func TestGuardRefusesLoopbackBase(t *testing.T) {
 		t.Fatalf("loopback archive = %v, want refused", err)
 	}
 }
+
+// archive.org's metadata can be odd; each oddity still gives a usable answer.
+func TestQuirks(t *testing.T) {
+	var meta atomic.Value
+	var stall atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if stall.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"metadata":`)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done() // never finishes the body
+			return
+		}
+		if r.URL.Path == "/advancedsearch.php" {
+			q := r.URL.Query()
+			if !strings.Contains(q.Get("q"), "date:[1900-01-01 TO 2200-12-31]") {
+				t.Errorf("year bounds asked for undated recordings too: %q", q.Get("q"))
+			}
+			date := "0000-00-00"
+			if q.Get("sort[]") == "date asc" {
+				date = "1990-01-01T00:00:00Z"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"response": map[string]any{"docs": []map[string]any{{"date": date}}}})
+			return
+		}
+		_, _ = io.WriteString(w, meta.Load().(string))
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	c := New(srv.URL, podcasts.Guard{AllowHosts: []string{u.Host}})
+	ctx := context.Background()
+
+	// A year that is not a real year never reaches the picker.
+	if y, err := c.Years(ctx, "Odd"); !errors.Is(err, ErrUpstream) {
+		t.Fatalf("a recording dated 0000 = %+v, %v; want an upstream error", y, err)
+	}
+
+	tracks := func(id, files string) []string {
+		t.Helper()
+		meta.Store(`{"metadata":{"mediatype":"etree","collection":"etree"},"files":[` + files + `]}`)
+		s, err := c.Show(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, tr := range s.Tracks {
+			out = append(out, fmt.Sprintf("%s %g", tr.Title, tr.DurationS))
+		}
+		return out
+	}
+	// Numbers that restart on each disc, or are missing on one track, give way
+	// to file-name order for the whole recording.
+	got := tracks("discs", `{"name":"x-d2t01.mp3","format":"VBR MP3","title":"D2 One","track":"1"},
+		{"name":"x-d1t02.mp3","format":"VBR MP3","title":"D1 Two","track":"2"},
+		{"name":"x-d1t01.mp3","format":"VBR MP3","title":"D1 One","track":"1"}`)
+	if strings.Join(got, "|") != "D1 One 0|D1 Two 0|D2 One 0" {
+		t.Errorf("restarting numbers: %q", got)
+	}
+	got = tracks("gaps", `{"name":"b.mp3","format":"VBR MP3","title":"B","track":"1"},
+		{"name":"c.mp3","format":"VBR MP3","title":"C"},
+		{"name":"a.mp3","format":"VBR MP3","title":"A","track":"2"}`)
+	if strings.Join(got, "|") != "A 0|B 0|C 0" {
+		t.Errorf("a missing number: %q", got)
+	}
+	// NaN and Inf, which strconv reads and JSON cannot write, become 0.
+	got = tracks("nan", `{"name":"a.mp3","format":"VBR MP3","title":"A","track":"1","length":"NaN"},
+		{"name":"b.mp3","format":"VBR MP3","title":"B","track":"2","length":"Inf"},
+		{"name":"c.mp3","format":"VBR MP3","title":"C","track":"3","length":"1:1e400"}`)
+	if strings.Join(got, "|") != "A 0|B 0|C 0" {
+		t.Errorf("non-finite lengths: %q", got)
+	}
+	if b, err := json.Marshal(Recording{Rating: flt(json.RawMessage(`"Inf"`))}); err != nil || !strings.Contains(string(b), `"rating":0`) {
+		t.Errorf("an Inf rating: %s %v", b, err)
+	}
+
+	// An answer that stalls after its headers ends at the lookup deadline.
+	old := lookupTimeout
+	lookupTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { lookupTimeout = old })
+	stall.Store(true)
+	start := time.Now()
+	if _, err := c.Show(ctx, "stalls"); !errors.Is(err, ErrUpstream) || time.Since(start) > 5*time.Second {
+		t.Fatalf("a stalled answer = %v after %s", err, time.Since(start))
+	}
+}
