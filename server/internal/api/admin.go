@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"strconv"
 
@@ -33,7 +34,31 @@ func (s *Server) adminCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	// A library added in the web app fills straight away rather than at the
+	// next scheduled pass. The library exists either way, so a scan that will
+	// not start is logged and the admin can press Scan now.
+	if _, err := s.Scans.StartScan(context.WithoutCancel(r.Context()), lib.ID, "", "manual"); err != nil {
+		s.Log.Warn("first scan of a new library did not start", "library", lib.Name, "err", err)
+	} else if l, err := s.Admin.Library(r.Context(), lib.ID); err == nil {
+		lib = l
+	}
 	writeJSON(w, http.StatusCreated, lib)
+}
+
+// adminFolders lists one level of folders under the media roots, for the
+// web app's folder picker when adding a library.
+func (s *Server) adminFolders(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Admin.Folders(r.Context(), r.URL.Query().Get("path"))
+	switch {
+	case errors.Is(err, admin.ErrNotUnderRoot):
+		writeError(w, http.StatusBadRequest, "bad_request", "That folder is not under a media folder this server was given.")
+	case errors.Is(err, fs.ErrNotExist):
+		writeError(w, http.StatusNotFound, "not_found", "No such folder.")
+	case err != nil:
+		writeError(w, http.StatusBadRequest, "bad_request", "That folder cannot be opened.")
+	default:
+		writeJSON(w, http.StatusOK, list)
+	}
 }
 
 func (s *Server) adminScan(w http.ResponseWriter, r *http.Request) {

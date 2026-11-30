@@ -257,3 +257,30 @@ func TestRealFFprobe(t *testing.T) {
 		t.Fatalf("broken file status = %q", got)
 	}
 }
+
+// A library whose first scan is already running when the schedule first sees
+// it (one just added in the web app) is not scanned again when that finishes.
+func TestManagerScheduleSkipsRunningFirstScan(t *testing.T) {
+	e := newEnv(t, KindMovie, "folder", movieTree)
+	e.pr.gate = make(chan struct{})
+	m := NewManager(e.sc, quiet)
+	m.InitialDelay, m.Stagger, m.Tick = 0, 0, 20*time.Millisecond
+	if _, err := m.Start(context.Background(), e.lib.ID, Options{Trigger: "manual"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		m.Schedule(ctx)
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(e.pr.gate)
+	waitFor(t, "the manual scan", func() bool { return !m.Running(e.lib.ID) })
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	<-done
+	if n := e.count(`SELECT COUNT(*) FROM scan_runs`); n != 1 {
+		t.Fatalf("%d runs, want only the manual one", n)
+	}
+}

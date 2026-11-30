@@ -169,6 +169,13 @@ func (m *Manager) Schedule(ctx context.Context) {
 				trigger = "startup"
 			}
 			if !m.acquire(l.lib.ID) {
+				// A library's first slot is taken by a scan already running, as when
+				// one added in the web app is scanned the moment it exists: that
+				// scan is its first, so the schedule does not repeat it on finishing.
+				if first[l.lib.ID] {
+					first[l.lib.ID] = false
+					next[l.lib.ID] = m.s.now().Add(time.Duration(l.interval) * time.Minute)
+				}
 				continue
 			}
 			_, err := m.s.Scan(ctx, l.lib, Options{Trigger: trigger})

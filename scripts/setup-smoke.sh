@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the server, starts it with no account and no config on 127.0.0.1, and
-# drives first-run setup in headless Chrome (scripts/setup-smoke.mjs). Run from
+# drives first-run setup, then adding a library, in headless Chrome
+# (scripts/setup-smoke.mjs). Needs ffmpeg. Run from
 # anywhere: scripts/setup-smoke.sh. Port: VCRX_SETUP_PORT (3753).
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,7 +17,12 @@ cleanup() {
   rm -rf "$dir"
 }
 trap cleanup EXIT
-mkdir -p "$dir/config" "$dir/cache" "$dir/media"
+mkdir -p "$dir/config" "$dir/cache" "$dir/media/Films/Test Film (2001)" "$dir/media/.hidden"
+# One title for the library the smoke adds in the folder picker, and a loose
+# file beside it that the picker must not list.
+ffmpeg -loglevel error -f lavfi -i testsrc=duration=1:size=320x240:rate=24 -c:v libx264 -pix_fmt yuv420p \
+  "$dir/media/Films/Test Film (2001)/Test Film (2001).mp4"
+: > "$dir/media/loose.mkv"
 (cd "$repo/server" && go build -o "$dir/vcrx" ./cmd/vcrx)
 VCRX_CONFIG_DIR="$dir/config" VCRX_CACHE_DIR="$dir/cache" VCRX_MEDIA_ROOTS="$dir/media" \
   VCRX_BIND=127.0.0.1 VCRX_PORT="$port" VCRX_WEB_DIR="$repo/server/web/static" \
