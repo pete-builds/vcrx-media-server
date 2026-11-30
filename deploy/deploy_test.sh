@@ -136,6 +136,7 @@ grep -q "reports version old" "$work/out" || fail "stale version not named: $(ca
 printf 'VCRX_TMDB_API_KEY=k\nVCRX_IMAGE=old\n' > deploy/.env
 : > "$work/docker.log"
 PLAYING=0 bash deploy/deploy.sh --release v0.2.0 > "$work/out" 2>&1 || fail "--release failed: $(cat "$work/out")"
+# v0.2.0 predates the move to the vcrx-media organization: its image stays at the old owner.
 registry_img=ghcr.io/pete-builds/vcrx-media-server
 img=$registry_img:0.2.0
 grep -q "compose pull vcrx .*VCRX_IMAGE=$img" "$work/docker.log" || fail "did not pull $img: $(cat "$work/docker.log")"
@@ -157,8 +158,13 @@ grep -q "^VCRX_IMAGE=$img$" deploy/.env || fail "a failed pull changed .env: $(c
 # A release whose dry run fails is not started and not recorded.
 : > "$work/docker.log"
 if FAIL=dryrun PLAYING=0 bash deploy/deploy.sh --release v0.3.0 > "$work/out" 2>&1; then fail "released though the dry run failed"; fi
-grep -q "entrypoint vcrx $registry_img:0.3.0 migrate-check" "$work/docker.log" || fail "release v0.3.0 not dry-run: $(cat "$work/docker.log")"
+# Releases after the move come from the vcrx-media organization.
+grep -q "entrypoint vcrx ghcr.io/vcrx-media/vcrx-media-server:0.3.0 migrate-check" "$work/docker.log" || fail "release v0.3.0 not dry-run from vcrx-media: $(cat "$work/docker.log")"
 ! grep -q "compose up" "$work/docker.log" || fail "restarted after a failed release dry run"
+# VCRX_REGISTRY still overrides the registry for any version.
+: > "$work/docker.log"
+if VCRX_REGISTRY=registry.example/vcrx FAIL=dryrun PLAYING=0 bash deploy/deploy.sh --release v0.3.0 > "$work/out" 2>&1; then fail "released though the dry run failed"; fi
+grep -q "entrypoint vcrx registry.example/vcrx:0.3.0 migrate-check" "$work/docker.log" || fail "VCRX_REGISTRY ignored: $(cat "$work/docker.log")"
 grep -q "^VCRX_IMAGE=$img$" deploy/.env || fail "a failed dry run changed .env: $(cat deploy/.env)"
 
 # Building again goes back to the local image and drops the release from .env.

@@ -46,7 +46,19 @@ repo="$(dirname "$here")"
 cd "$repo"
 url="${VCRX_URL:-http://127.0.0.1:${VCRX_PORT:-3750}}"
 pwfile="$here/.flexbot-password"
-registry="${VCRX_REGISTRY:-ghcr.io/pete-builds/vcrx-media-server}"
+# Releases publish to the repo's owner on ghcr.io. The repo moved from the
+# pete-builds account to the vcrx-media organization on 2026-11-30; images of
+# the releases before that (v0.1.0, v0.2.0) stay where they were published.
+registry_for() {
+  if [ -n "${VCRX_REGISTRY:-}" ]; then
+    echo "$VCRX_REGISTRY"
+    return
+  fi
+  case "$1" in
+    v0.1.0 | v0.2.0) echo ghcr.io/pete-builds/vcrx-media-server ;;
+    *) echo ghcr.io/vcrx-media/vcrx-media-server ;;
+  esac
+}
 
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "the checkout has local changes; commit or remove them first"
 git fetch -q origin
@@ -127,7 +139,7 @@ dry_run() {
 }
 if [ -n "$release" ]; then
   version="$release"
-  image="$registry:${release#v}"
+  image="$(registry_for "$release"):${release#v}"
   VCRX_IMAGE="$image" docker compose pull vcrx > "${TMPDIR:-/tmp}/vcrx-build.log" 2>&1 ||
     { tail -30 "${TMPDIR:-/tmp}/vcrx-build.log"; die "could not pull $image"; }
   dry_run "$image"

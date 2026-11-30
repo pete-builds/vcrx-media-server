@@ -53,7 +53,7 @@ Still to come: online lists such as the IMDb Top 250, playlists, VA-API hardware
 You need Docker with Compose on a Linux host that can read your media.
 
 ```bash
-git clone https://github.com/pete-builds/vcrx-media-server.git
+git clone https://github.com/vcrx-media/vcrx-media-server.git
 cd vcrx-media-server/deploy
 cp .env.example .env                       # set VCRX_MOVIES_DIR and VCRX_TV_DIR
 mkdir -p data/config data/cache
