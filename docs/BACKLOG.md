@@ -20,9 +20,9 @@ Each item says what was asked, what exists today, and the shape of the work, so 
 
 **Asked:** related titles on every movie page.
 
-**Today:** nothing. The server has no similar or recommended titles, though TMDb enrichment and franchise collections already run.
+**Today:** no per-title related route. Home's "Because You Watched" row (`becauseYouWatched` in `server/internal/catalog/home.go`) already scores titles of the same kind against one finished title: shared franchise 4, director 3, genre or lead actor 1 each, finished titles skipped. TMDb enrichment and franchise collections already run.
 
-**Shape of the work:** server first, then web and TV. A "More like this" row built only from titles in the library (never a title the server does not have), in this order: the rest of its TMDb collection, then TMDb's recommendations for it filtered to owned titles (fetched during enrichment and stored as ids, so the page makes no TMDb call), then a local score from shared genres, director and cast. It goes through the same access policy as every other list, so a restricted profile never sees a title it cannot open, and the access walk in `server/internal/api/access_test.go` covers the new route. Shows can use the same row afterwards.
+**Shape of the work:** server first, then web and TV. A "More like this" row built only from titles in the library (never a title the server does not have), in this order: the rest of its TMDb collection, then TMDb's recommendations for it filtered to owned titles (fetched during enrichment and stored as ids, so the page makes no TMDb call; check enrichment does not already fetch them), then the local score. Reuse `becauseYouWatched`'s scoring with the page's title as the anchor rather than writing a second one, so the two rows never disagree about what is alike. It goes through the same access policy as every other list, so a restricted profile never sees a title it cannot open, and the access walk in `server/internal/api/access_test.go` covers the new route. Shows can use the same row afterwards.
 
 ### 3. A 16x9 thumbnail on the "Up next" countdown
 
@@ -36,15 +36,15 @@ Each item says what was asked, what exists today, and the shape of the work, so 
 
 **Asked:** the file's technical details hidden behind a details button instead of always showing.
 
-**Today:** `ui/details/DetailsScreen.kt` and `ShowDetails.kt` both put `FactsList(webFacts(...))` on the page: file name, size, bitrate, container, video and audio lines.
+**Today:** `ui/details/DetailsScreen.kt` and `ShowDetails.kt` both put `FactsList(webFacts(...))` on the page whenever the title has a file. `webFacts` (`ui/details/DetailsFacts.kt`) mixes two kinds of fact: credits and context (Directed by, Written by, Studio or Network, Country, Released or Aired, Ratings) and, per version, the file's own (File, Video, Audio, Subtitles, Size with bitrate and container).
 
-**Shape of the work:** TV only. A "Technical details" button at the foot of the movie and episode pages that opens the facts in place, closed by default and closed again on Back. Focus lands on the first fact when it opens and returns to the button when it closes. The hero's chips (4K, HDR, audio) stay where they are, since they are the summary.
+**Shape of the work:** TV only. Split `webFacts` in two. The credits and ratings stay on the page as now. The file facts go behind a "Technical details" button at the foot of the movie and episode pages that opens them in place, closed by default and closed again on Back. Focus lands on the first fact when it opens and returns to the button when it closes. The hero's chips (4K, HDR, audio) stay where they are, since they are the summary.
 
 ### 5. Movies library with rows, like TV shows
 
 **Asked:** the Movies section to open on rows (Continue Watching, Recently Added and the rest) the way the TV Shows section does.
 
-**Today:** Movies opens on a sortable grid (`ui/browse/LibrarySection.kt`). TV Shows opens on rows built by `ui/browse/ShowRows.kt` from Home's rows plus genre rows. The server already returns the movie rows this needs: `recently_added_movies:<library>`, Recently Released, Unwatched Gems, genres, and Continue Watching.
+**Today:** Movies opens on a sortable grid (`ui/browse/LibrarySection.kt`). TV Shows opens on rows built by `ui/browse/ShowRows.kt` from Home's rows plus genre rows. The server already returns the movie rows this needs: `recently_added_movies:<library>`, Recently Released, Unwatched Gems, genres, and Continue Watching, and collections come from Home's collections row and `GET /api/v1/libraries/{id}/collections`.
 
 **Shape of the work:** TV mostly. A `MovieRows` built the way `ShowRows` is: Continue Watching (movies only), Recently Added, Recently Released, Unwatched Gems, collections, then the top genres, with the full grid and its sort one button away ("All movies"). Reuse the show rows' focus restoring so Back lands on the card you left. A test like `ShowRowsTest` pins the order and the minimum row size.
 
