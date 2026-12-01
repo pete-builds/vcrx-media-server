@@ -56,7 +56,7 @@ Each item says what was asked, what exists today, and the shape of the work, so 
 
 **Shape of the work:** TV first. A hero at the top for the focused channel: its logo large, what is on now with its description and time left, and what is next. Below it, rows by playlist group of 16x9 channel cards (the logo centred on a tinted tile, the programme title and a progress line under it), plus Recently Watched and Favourites rows at the top. Programme artwork when the guide has it: the XMLTV `icon` would need to be kept by the server, which it does not do today. A full guide grid (channels by time) is a later item.
 
-### 8. Podcasts, Audiobooks and Live Music under "More" on the web and the TV
+### 8. ~~Podcasts, Audiobooks and Live Music under "More" on the web and the TV~~ (built in #174)
 
 **Asked (later the same evening):** podcasts and audiobooks on the web app and the TV moved into a "More" menu, and the Live Music Archive with them.
 
