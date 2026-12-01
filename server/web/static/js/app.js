@@ -252,11 +252,17 @@ function installMoreMenu() {
   document.addEventListener("click", (e) => {
     if (!wrap.contains(e.target) || e.target.closest(".nav-more-link")) setMoreMenu(false);
   });
-  wrap.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !document.getElementById("nav-more-menu").hidden) {
-      setMoreMenu(false);
-      btn.focus();
-    }
+  // Tabbing past the last link (or anywhere outside) closes it too.
+  wrap.addEventListener("focusout", (e) => {
+    if (!e.relatedTarget || !wrap.contains(e.relatedTarget)) setMoreMenu(false);
+  });
+  // On the document, not the wrapper: Safari and Firefox on a Mac do not
+  // focus a button that is clicked, so a menu opened by mouse has no focus inside.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || document.getElementById("nav-more-menu").hidden) return;
+    const inside = wrap.contains(document.activeElement);
+    setMoreMenu(false);
+    if (inside) btn.focus();
   });
 }
 

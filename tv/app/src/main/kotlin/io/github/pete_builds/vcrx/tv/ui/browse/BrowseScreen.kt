@@ -248,6 +248,9 @@ fun BrowseScreen() {
                 section == LIVE -> LiveSection(vm.focus)
                 section == PODCASTS -> PodcastsSection(vm.focus)
                 section == LIVE_MUSIC -> LmaSection(vm.focus)
+                // More with fewer than two places left (a setting changed): its one
+                // place is back in the rail, so the page has nothing to offer.
+                section == RailMore.KEY && !RailMore.grouped(more) -> LaunchedEffect(section) { vm.section = HOME }
                 section == RailMore.KEY -> MoreSection(vm.focus, more) { key ->
                     vm.section = key
                     vm.focus.toContent = true

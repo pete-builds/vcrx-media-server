@@ -1439,16 +1439,22 @@ async function liveMusicArchive(s, evaluate, ids, ex) {
     btn.click();
     const opened = !menu.hidden && btn.getAttribute("aria-expanded") === "true";
     const labels = [...menu.querySelectorAll("a")].map((a) => a.textContent);
-    btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    // Escape with focus outside the menu, as after a mouse click in Safari.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     const escaped = menu.hidden;
+    // Focus leaving the menu (Tab past its last link) closes it as well.
+    btn.focus();
+    btn.click();
+    document.querySelector("#search input").focus();
+    const blurred = menu.hidden;
     btn.click();
     [...menu.querySelectorAll("a")].find((a) => a.getAttribute("href") === "#/lma").click();
     ${wait(`location.hash === "#/lma" && document.querySelector(".lma-search input")`)}
-    return { bar, opened, labels, escaped, hash: location.hash, closed: menu.hidden, lit: btn.classList.contains("active") };`);
+    return { bar, opened, labels, escaped, blurred, hash: location.hash, closed: menu.hidden, lit: btn.classList.contains("active") };`);
   if (!more) {
     fail("more", "the top bar has no More menu");
   } else {
-    if (!more.opened || !more.escaped || !more.closed) fail("more", `the menu does not open and close: ${JSON.stringify(more)}`);
+    if (!more.opened || !more.escaped || !more.blurred || !more.closed) fail("more", `the menu does not open and close: ${JSON.stringify(more)}`);
     if (more.labels.join("|") !== "Podcasts|Audiobooks|Live Music") fail("more", `More holds ${JSON.stringify(more.labels)}`);
     if (more.bar.some((t) => ["Podcasts", "Audiobooks", "Live Music"].includes(t))) fail("more", `the bar itself still lists ${JSON.stringify(more.bar)}`);
     if (more.hash !== "#/lma" || !more.lit) fail("more", `choosing Live Music: ${JSON.stringify(more)}`);
