@@ -1,0 +1,67 @@
+# VCRX feature backlog
+
+A running list of features to build over time, in no fixed order. `docs/PLAN.md` holds the milestones and `docs/plans/` the plans being built now; an item here moves into a plan when it is picked up, and gets struck through here with the PR that shipped it.
+
+Each item says what was asked, what exists today, and the shape of the work, so whoever picks it up starts from the real code rather than from scratch.
+
+## Asked for (Pete, 2026-11-30)
+
+### 1. A new loading animation on the TV
+
+**Asked:** something subtle, in the spirit of Plex's loading screen but not a copy of it, with the Matrix feel of the current cursor, but not the blinking cursor and not anything lifted from the film.
+
+**Today:** `tv/.../ui/components/LoadingCursor.kt` draws a blinking green block cursor in the top left after a 150 ms delay. It is the one loading sign in the app; `NoSpinnerTest` keeps spinners out, and the player shows it over video while buffering.
+
+**Recommended direction: "tracking".** VCRX is the video store, so lean on the tape rather than the film. A faint band of phosphor green, a few pixels tall and blurred at its edges, drifts slowly down the screen like a VCR's tracking line, and a short run of characters in the top left scrambles and settles, one character at a time, into `VCRX`, then scrambles again while the load continues. Low contrast, slow (one pass every two to three seconds), never full brightness.
+
+**Shape of the work:** TV only. One composable replacing `LoadingCursor` with the same contract (the 150 ms delay so a fast load shows nothing, the overscan-safe margin, the content description). Two sizes: the full version on empty screens, and the glyphs alone (no band) over video in the player, where a moving band would read as a picture fault. Respect the system's reduce-motion setting with a still frame. Keep `NoSpinnerTest`, and add a check that the old cursor is gone so the two never ship side by side. The web app's `.load-cursor` should follow in the same PR or the next, so the two clients still match.
+
+### 2. Related movies on each movie
+
+**Asked:** related titles on every movie page.
+
+**Today:** no per-title related route. Home's "Because You Watched" row (`becauseYouWatched` in `server/internal/catalog/home.go`) already scores titles of the same kind against one finished title: shared franchise 4, director 3, genre or lead actor 1 each, finished titles skipped. TMDb enrichment and franchise collections already run.
+
+**Shape of the work:** server first, then web and TV. A "More like this" row built only from titles in the library (never a title the server does not have), in this order: the rest of its TMDb collection, then TMDb's recommendations for it filtered to owned titles (fetched during enrichment and stored as ids, so the page makes no TMDb call; check enrichment does not already fetch them), then the local score. Reuse `becauseYouWatched`'s scoring with the page's title as the anchor rather than writing a second one, so the two rows never disagree about what is alike. It goes through the same access policy as every other list, so a restricted profile never sees a title it cannot open, and the access walk in `server/internal/api/access_test.go` covers the new route. Shows can use the same row afterwards.
+
+### 3. A 16x9 thumbnail on the "Up next" countdown
+
+**Asked:** the next episode's widescreen thumbnail on the countdown screen.
+
+**Today:** `player/PlayerScreen.kt` (`Phase.UpNext`) shows text on black: "Up next", the episode code and title, "starts in N s", Play now and Back. The server already serves episode thumbnails, and extracts a frame for any episode without one.
+
+**Shape of the work:** TV only. The next episode's 16x9 thumbnail, its code and title, a short description, and the countdown drawn as a thin green bar filling under the image rather than a number in a sentence. A later step: show it as a card in the corner over the credits instead of cutting to black, using the credits markers that already exist.
+
+### 4. File details behind an expand button
+
+**Asked:** the file's technical details hidden behind a details button instead of always showing.
+
+**Today:** `ui/details/DetailsScreen.kt` and `ShowDetails.kt` both put `FactsList(webFacts(...))` on the page whenever the title has a file. `webFacts` (`ui/details/DetailsFacts.kt`) mixes two kinds of fact: credits and context (Directed by, Written by, Studio or Network, Country, Released or Aired, Ratings) and, per version, the file's own (File, Video, Audio, Subtitles, Size with bitrate and container).
+
+**Shape of the work:** TV only. Split `webFacts` in two. The credits and ratings stay on the page as now. The file facts go behind a "Technical details" button at the foot of the movie and episode pages that opens them in place, closed by default and closed again on Back. Focus lands on the first fact when it opens and returns to the button when it closes. The hero's chips (4K, HDR, audio) stay where they are, since they are the summary.
+
+### 5. Movies library with rows, like TV shows
+
+**Asked:** the Movies section to open on rows (Continue Watching, Recently Added and the rest) the way the TV Shows section does.
+
+**Today:** Movies opens on a sortable grid (`ui/browse/LibrarySection.kt`). TV Shows opens on rows built by `ui/browse/ShowRows.kt` from Home's rows plus genre rows. The server already returns the movie rows this needs: `recently_added_movies:<library>`, Recently Released, Unwatched Gems, genres, and Continue Watching, and collections come from Home's collections row and `GET /api/v1/libraries/{id}/collections`.
+
+**Shape of the work:** TV mostly. A `MovieRows` built the way `ShowRows` is: Continue Watching (movies only), Recently Added, Recently Released, Unwatched Gems, collections, then the top genres, with the full grid and its sort one button away ("All movies"). Reuse the show rows' focus restoring so Back lands on the card you left. A test like `ShowRowsTest` pins the order and the minimum row size.
+
+### 6. A better IPTV screen
+
+**Asked:** a hero section, 16x9 cards or a logo layout for IPTV instead of the plain list.
+
+**Today:** `ui/browse/LiveSection.kt` is one vertical list: number, a 72x40 logo, what is on now with a progress bar, and what is next. Channels already carry a `group` from the playlist, and guide entries carry a title, description and categories.
+
+**Shape of the work:** TV first. A hero at the top for the focused channel: its logo large, what is on now with its description and time left, and what is next. Below it, rows by playlist group of 16x9 channel cards (the logo centred on a tinted tile, the programme title and a progress line under it), plus Recently Watched and Favourites rows at the top. Programme artwork when the guide has it: the XMLTV `icon` would need to be kept by the server, which it does not do today. A full guide grid (channels by time) is a later item.
+
+## Suggested (Claude, 2026-11-30, not yet asked for)
+
+These came from reading the code and the plan for gaps. None is agreed; each needs Pete's yes before it is built.
+
+1. **Google TV's own home screen.** Put VCRX's Continue Watching and Up Next into Google TV's "Continue watching" row through the Watch Next API, so an episode can be resumed from the TV's home screen without opening the app first. The app does not use it today. TV only.
+2. **Live Music Archive on the TV.** Already plan step 4 in `docs/plans/2026-11-24-logins-and-stores.md`; listed here so the TV list is complete in one place.
+3. **Friends' titles on the TV.** Milestone 9 says the TV app does not show titles from linked servers yet; the web app does.
+4. **A screensaver from the library.** Slow crossfades of backdrops from what is in the library, with the title in the corner, as a Google TV screensaver (a DreamService), so an idle TV advertises the shelf.
+5. **Image subtitles on the TV.** `docs/PLAN.md` lists burn-in of image subtitles (PGS, the kind on most 4K discs) as still to come; until it lands, those subtitles do not show on the TV.
