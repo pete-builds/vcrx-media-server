@@ -144,11 +144,12 @@ private fun UploadCard(u: LmaUpload, note: String, onClick: () -> Unit) {
 
 /** A band: its years, newest first, and the chosen year's recordings by night. */
 @Composable
-fun LmaArtistScreen(artistId: String, onShow: (String) -> Unit) {
+fun LmaArtistScreen(artistId: String, onShow: (String) -> Unit, wantedYear: Int = 0) {
     val api = LocalContext.current.graph.api
     Loadable("lma-artist:$artistId", { api.lmaArtist(artistId) }) { artist ->
         val years = LiveMusic.years(artist)
-        var year by rememberSaveable(artistId) { mutableIntStateOf(LiveMusic.pickYear(artist, null) ?: 0) }
+        // The year asked for (a recording's, from its page) when the band has it, else its latest.
+        var year by rememberSaveable(artistId) { mutableIntStateOf(LiveMusic.pickYear(artist, wantedYear.takeIf { it > 0 }) ?: 0) }
         Column(Modifier.fillMaxSize()) {
             Text(artist.name, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -188,7 +189,7 @@ fun LmaArtistScreen(artistId: String, onShow: (String) -> Unit) {
 
 /** A recording: its night and source, Play show, and its tracks; a track plays the show from there. */
 @Composable
-fun LmaShowScreen(showId: String, remote: MusicRemote?, onPlaying: () -> Unit, onArtist: (String) -> Unit) {
+fun LmaShowScreen(showId: String, remote: MusicRemote?, onPlaying: () -> Unit, onArtist: (String, Int) -> Unit) {
     val api = LocalContext.current.graph.api
     Loadable("lma-show:$showId", { api.lmaShow(showId) }) { show ->
         val tracks = show.tracks.filter { it.streamUrl.isNotEmpty() }
@@ -199,7 +200,7 @@ fun LmaShowScreen(showId: String, remote: MusicRemote?, onPlaying: () -> Unit, o
                         show.artist,
                         style = MaterialTheme.typography.headlineSmall,
                         // The band's page, its years and nights, as on the web and the TV.
-                        modifier = if (show.artistId.isNotBlank()) Modifier.clickable { onArtist(show.artistId) } else Modifier,
+                        modifier = if (show.artistId.isNotBlank()) Modifier.clickable { onArtist(show.artistId, show.date.take(4).toIntOrNull() ?: 0) } else Modifier,
                     )
                     Text(LiveMusic.night(show.date, show.venue), style = MaterialTheme.typography.titleMedium)
                     if (show.location.isNotBlank()) Text(show.location, color = Brand.Muted)

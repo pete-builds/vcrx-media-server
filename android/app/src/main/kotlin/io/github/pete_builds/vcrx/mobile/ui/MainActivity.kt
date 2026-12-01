@@ -318,11 +318,18 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
                 composable(Routes.LIVE_MUSIC) {
                     LmaHomeScreen(onArtist = { nav.navigate("lma/artist/${Uri.encode(it)}") }, onShow = { nav.navigate("lma/show/${Uri.encode(it)}") })
                 }
-                composable("lma/artist/{id}", listOf(navArgument("id") { type = NavType.StringType })) {
-                    LmaArtistScreen(it.arguments?.getString("id").orEmpty(), onShow = { id -> nav.navigate("lma/show/${Uri.encode(id)}") })
+                composable(
+                    "lma/artist/{id}?year={year}",
+                    listOf(navArgument("id") { type = NavType.StringType }, navArgument("year") { type = NavType.IntType; defaultValue = 0 }),
+                ) {
+                    LmaArtistScreen(
+                        it.arguments?.getString("id").orEmpty(),
+                        onShow = { id -> nav.navigate("lma/show/${Uri.encode(id)}") },
+                        wantedYear = it.arguments?.getInt("year") ?: 0,
+                    )
                 }
                 composable("lma/show/{id}", listOf(navArgument("id") { type = NavType.StringType })) {
-                    LmaShowScreen(it.arguments?.getString("id").orEmpty(), remote, onPlaying = openPlaying, onArtist = { id -> nav.navigate("lma/artist/${Uri.encode(id)}") })
+                    LmaShowScreen(it.arguments?.getString("id").orEmpty(), remote, onPlaying = openPlaying, onArtist = { id, year -> nav.navigate("lma/artist/${Uri.encode(id)}?year=$year") })
                 }
                 composable(Routes.DOWNLOADS) { DownloadsScreen(remote) }
                 composable(Routes.SETTINGS) { SettingsScreen(onSwitchProfile = { nav.navigate(Routes.PROFILES) }, onSignedOut = { nav.reset(Routes.LOGIN) }) }
