@@ -21,6 +21,7 @@ import io.github.pete_builds.vcrx.tv.AppGraph
 import io.github.pete_builds.vcrx.tv.caps.CapabilityProbe
 import io.github.pete_builds.vcrx.tv.net.ApiException
 import io.github.pete_builds.vcrx.tv.net.Capabilities
+import io.github.pete_builds.vcrx.tv.net.LmaShow
 import io.github.pete_builds.vcrx.tv.net.MusicQueueRequest
 import io.github.pete_builds.vcrx.tv.net.MusicStream
 import io.github.pete_builds.vcrx.tv.net.MusicTrack
@@ -60,6 +61,8 @@ data class MusicState(
     val episode: PodcastEpisode? = null,
     /** The playback speed; podcasts only, music always plays at 1. */
     val speed: Float = 1f,
+    /** Set while a Live Music Archive recording plays: its archive.org id. */
+    val liveShow: String? = null,
 ) {
     val current: MusicTrack? get() = queue.getOrNull(position)
 }
@@ -99,6 +102,9 @@ class MusicPlayer private constructor(private val context: Context, private val 
     private val progressClock = ProgressClock()
     private var speed = 1f
 
+    /** The Live Music Archive recording playing, if it is one; its tracks open no listens. */
+    private var liveShow: String? = null
+
     suspend fun playAlbum(albumId: Long, startTrackId: Long? = null, shuffle: Boolean = false) {
         listens.enabled = streamOnly(graph)
         val tracks = fetch(MusicQueueRequest(albumId = albumId, capabilities = capabilities()))
@@ -108,6 +114,21 @@ class MusicPlayer private constructor(private val context: Context, private val 
     suspend fun playArtist(artistId: Long) {
         listens.enabled = streamOnly(graph)
         start(fetch(MusicQueueRequest(artistId = artistId, shuffle = true, capabilities = capabilities())), 0, false)
+    }
+
+    /**
+     * Plays a Live Music Archive recording from track [startN], like an album:
+     * next, previous, the queue and seeking work. Its audio streams through
+     * VCRX from archive.org; as on the web it is not a listen in Activity,
+     * which counts this server's own library only.
+     */
+    fun playShow(show: LmaShow, startN: Int = 1) {
+        val tracks = LiveMusic.tracks(show)
+        if (tracks.isEmpty()) {
+            publish(message = "This recording has no tracks to stream.")
+            return
+        }
+        start(tracks, LiveMusic.startIndex(show, startN), false, live = show.id)
     }
 
     private suspend fun capabilities(): Capabilities =
@@ -129,6 +150,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
         AudiobookPlayer.stopIfRunning()
         endListen()
         finishEpisode()
+        liveShow = null
         episode = e
         progressClock.reset()
         val track = MusicTrack(
@@ -175,7 +197,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
         }
     }
 
-    private fun start(all: List<MusicTrack>, startIndex: Int, shuffle: Boolean) {
+    private fun start(all: List<MusicTrack>, startIndex: Int, shuffle: Boolean, live: String? = null) {
         // One thing plays at a time: music stops a book, as a book stops music.
         AudiobookPlayer.stopIfRunning()
         finishEpisode()
@@ -192,6 +214,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
         val q = MusicQueue(playable, start, shuffle).also { it.repeat = queue?.repeat ?: Repeat.Off }
         endListen()
         closeUnplayed(listens) { id -> graph.playbackEvents.send(id, PlaybackEvent(type = "stop", positionMs = 0)) }
+        liveShow = live
         queue = q
         load(0L)
         publish(message = if (skipped > 0) "$skipped tracks cannot play on this TV and were left out." else null)
@@ -308,6 +331,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
         }
         player = null
         queue = null
+        liveShow = null
         _state.value = MusicState()
     }
 
@@ -322,7 +346,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
             // Media3 moved on by itself (the end of a track, or repeat): the
             // queue follows its index, and the next track is a new listen.
             if (p.currentMediaItemIndex != q.position) q.jumpTo(p.currentMediaItemIndex)
-            if (episode == null) beginListen()
+            if (LiveMusic.opensListen(episode != null, liveShow)) beginListen()
             publish()
         }
 
@@ -430,6 +454,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
             message = message,
             episode = episode,
             speed = if (episode != null) speed else 1f,
+            liveShow = liveShow,
         )
     }
 

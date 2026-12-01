@@ -5,6 +5,8 @@ import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
+import io.github.pete_builds.vcrx.tv.ui.lma.LmaArtistScreen
+import io.github.pete_builds.vcrx.tv.ui.lma.LmaShowScreen
 import io.github.pete_builds.vcrx.tv.ui.podcasts.PodcastShowScreen
 import kotlinx.serialization.Serializable
 
@@ -20,6 +22,13 @@ object NowPlayingRoute
 @Serializable
 data class PodcastShowRoute(val podcastId: Long)
 
+/** A band in the Live Music Archive; [year] 0 opens on its latest year. */
+@Serializable
+data class LmaArtistRoute(val artistId: String, val year: Int = 0)
+
+@Serializable
+data class LmaShowRoute(val showId: String)
+
 /** Navigation between the music screens, kept apart from AppActions. */
 class MusicNav(private val nav: NavController) {
     fun openAlbum(albumId: Long) = nav.navigate(MusicAlbumRoute(albumId))
@@ -27,6 +36,10 @@ class MusicNav(private val nav: NavController) {
     fun openArtist(artistId: Long) = nav.navigate(MusicArtistRoute(artistId))
 
     fun openPodcast(podcastId: Long) = nav.navigate(PodcastShowRoute(podcastId))
+
+    fun openLmaArtist(artistId: String, year: Int = 0) = nav.navigate(LmaArtistRoute(artistId, year))
+
+    fun openLmaShow(showId: String) = nav.navigate(LmaShowRoute(showId))
 
     /** Now Playing once on the stack: opening it again returns to the same screen. */
     fun openNowPlaying() = nav.navigate(NowPlayingRoute) { launchSingleTop = true }
@@ -40,4 +53,6 @@ fun NavGraphBuilder.musicScreens() {
     composable<MusicArtistRoute> { entry -> MusicArtistScreen(entry.toRoute<MusicArtistRoute>().artistId) }
     composable<NowPlayingRoute> { NowPlayingScreen() }
     composable<PodcastShowRoute> { entry -> PodcastShowScreen(entry.toRoute<PodcastShowRoute>().podcastId) }
+    composable<LmaArtistRoute> { entry -> entry.toRoute<LmaArtistRoute>().let { LmaArtistScreen(it.artistId, it.year) } }
+    composable<LmaShowRoute> { entry -> LmaShowScreen(entry.toRoute<LmaShowRoute>().showId) }
 }

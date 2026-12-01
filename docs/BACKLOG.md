@@ -71,7 +71,7 @@ Each item says what was asked, what exists today, and the shape of the work, so 
 These came from reading the code and the plan for gaps. None is agreed; each needs Pete's yes before it is built.
 
 1. **Google TV's own home screen.** Put VCRX's Continue Watching and Up Next into Google TV's "Continue watching" row through the Watch Next API, so an episode can be resumed from the TV's home screen without opening the app first. The app does not use it today. TV only.
-2. **Live Music Archive on the TV.** Already plan step 4 in `docs/plans/2026-11-24-logins-and-stores.md`; listed here so the TV list is complete in one place.
+2. ~~**Live Music Archive on the TV.**~~ Built as plan step 4 in `docs/plans/2026-11-24-logins-and-stores.md` (the TV half; the phone follows).
 3. **Friends' titles on the TV.** Milestone 9 says the TV app does not show titles from linked servers yet; the web app does.
 4. **A screensaver from the library.** Slow crossfades of backdrops from what is in the library, with the title in the corner, as a Google TV screensaver (a DreamService), so an idle TV advertises the shelf.
 5. **Image subtitles on the TV.** `docs/PLAN.md` lists burn-in of image subtitles (PGS, the kind on most 4K discs) as still to come; until it lands, those subtitles do not show on the TV.

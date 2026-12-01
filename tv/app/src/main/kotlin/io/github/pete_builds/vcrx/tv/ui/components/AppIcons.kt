@@ -71,6 +71,15 @@ object AppIcons {
         lineTo(11f, 14f); lineTo(5f, 14f); close()
     }
 
+    /** Live Music Archive: a concert ticket, its stub torn along the dashes. */
+    val LiveMusic: ImageVector = icon("LiveMusic", evenOdd = true) {
+        moveTo(2f, 6f); lineTo(22f, 6f); lineTo(22f, 10f); lineTo(20f, 12f); lineTo(22f, 14f); lineTo(22f, 18f)
+        lineTo(2f, 18f); lineTo(2f, 14f); lineTo(4f, 12f); lineTo(2f, 10f); close()
+        rect(15f, 8f, 1.5f, 2f)
+        rect(15f, 11f, 1.5f, 2f)
+        rect(15f, 14f, 1.5f, 2f)
+    }
+
     private fun icon(name: String, evenOdd: Boolean = false, block: PathBuilder.() -> Unit): ImageVector =
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
             .path(
