@@ -56,6 +56,16 @@ Each item says what was asked, what exists today, and the shape of the work, so 
 
 **Shape of the work:** TV first. A hero at the top for the focused channel: its logo large, what is on now with its description and time left, and what is next. Below it, rows by playlist group of 16x9 channel cards (the logo centred on a tinted tile, the programme title and a progress line under it), plus Recently Watched and Favourites rows at the top. Programme artwork when the guide has it: the XMLTV `icon` would need to be kept by the server, which it does not do today. A full guide grid (channels by time) is a later item.
 
+## Asked for earlier (Pete, 2026-11-03)
+
+### 7. Invites per person, not per device
+
+**Asked:** "save this for later". An invite link should cover the person it was sent to, not only the first browser that opens it.
+
+**Today:** an invite is single-use by design, because the link is the credential (`server/internal/invites/invites.go`, `ErrInvalid` "used already, revoked, or expired"). Redeeming it signs in one browser as its own device principal until the invite's expiry. That bites when a friend opens the link in an app's built-in browser (Messages, Gmail, Instagram) and then in Safari, in a private window, after clearing cookies, or on a second device: each needs a new invite from the owner.
+
+**Shape of the work:** server and web. (1) One invite covers up to about three devices within its first 7 days, and each redemption is its own device principal that Settings > Devices lists and revokes on its own, so revoking one never signs out the others. Keep the race guard in `Redeem` so two devices opening the link at once cannot exceed the count. (2) A spent link sends a browser that is already signed in to Home, and anyone else sees "ask the owner for a new link" rather than the bare error. (3) TVs keep using the pairing flow (code on the TV, approve on a phone) as the obvious path, and the invite page says so. The access walk and `invites_test.go` cover the count, the window, and revoking one device of several. Stopgap until then: send a fresh link and tell the friend to open it in Safari or Chrome directly and bookmark the server.
+
 ## Suggested (Claude, 2026-11-30, not yet asked for)
 
 These came from reading the code and the plan for gaps. None is agreed; each needs Pete's yes before it is built.
