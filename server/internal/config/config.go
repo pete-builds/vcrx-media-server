@@ -19,6 +19,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/pete-builds/vcrx-media-server/server/internal/arr"
+	"github.com/pete-builds/vcrx-media-server/server/internal/lma"
 	"github.com/pete-builds/vcrx-media-server/server/internal/markers"
 	"github.com/pete-builds/vcrx-media-server/server/internal/overlay"
 )
@@ -78,6 +79,11 @@ type LiveMusicArchiveSpec struct {
 	// with AllowHosts naming its host; leave both empty on a real server.
 	BaseURL    string   `yaml:"base_url"`
 	AllowHosts []string `yaml:"allow_hosts"`
+	// Featured is the bands the Live Music front page is built around, as
+	// archive.org collection names (the last part of a band's address,
+	// archive.org/details/GratefulDead). Empty keeps the built-in list of jam
+	// bands and their neighbours.
+	Featured []string `yaml:"featured"`
 }
 
 // LiveSourceSpec is one M3U playlist: m3u is an http(s) URL or an absolute
@@ -402,6 +408,7 @@ func Load() (Config, error) {
 	boolean("VCRX_LIVE_MUSIC_ARCHIVE", &c.LiveMusicArchive.Enabled)
 	str("VCRX_LIVE_MUSIC_ARCHIVE_URL", &c.LiveMusicArchive.BaseURL)
 	list("VCRX_LIVE_MUSIC_ARCHIVE_ALLOW_HOSTS", &c.LiveMusicArchive.AllowHosts)
+	list("VCRX_LIVE_MUSIC_ARCHIVE_FEATURED", &c.LiveMusicArchive.Featured)
 
 	for i := range c.LiveTV.Sources {
 		src := &c.LiveTV.Sources[i]
@@ -525,6 +532,14 @@ func (c *Config) validate() error {
 	for _, h := range c.LiveMusicArchive.AllowHosts {
 		if strings.TrimSpace(h) == "" || strings.ContainsAny(h, "/ ") {
 			errs = append(errs, fmt.Errorf("live_music_archive.allow_hosts %q must be a host or host:port", h))
+		}
+	}
+	if n := len(c.LiveMusicArchive.Featured); n > lma.MaxFeatured {
+		errs = append(errs, fmt.Errorf("live_music_archive.featured names %d bands; at most %d", n, lma.MaxFeatured))
+	}
+	for _, id := range c.LiveMusicArchive.Featured {
+		if !lma.ValidID(id) || lma.QueryWord(id) {
+			errs = append(errs, fmt.Errorf("live_music_archive.featured %q is not an archive.org collection name (as in archive.org/details/GratefulDead)", id))
 		}
 	}
 	seen := map[string]bool{}

@@ -161,13 +161,33 @@ func devFeeds(dir, addr string) error {
 // tried and the web smoke test can play a show without the internet. Two
 // recordings of one night (a soundboard marked stream_only and an audience
 // tape), two tracks each, served from dir (t01.mp3, t02.mp3) with Range.
+// devPNG is a 1x1 green PNG.
+var devPNG = []byte("\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\xf8\xef\x08\x00\x02C\x01A(d\xacx\x00\x00\x00\x00IEND\xaeB`\x82")
+
 func devArchive(mux *http.ServeMux, dir string) {
 	const band = "HarborBand"
+	// other is a recording by another invented band, for the front page's
+	// trending row; it opens and plays like the Harbor Band's, from the same files.
+	const other = "pierquartet2001-05-05"
 	shows := map[string]string{"harbor1999-07-04.sbd": "Soundboard", "harbor1999-07-04.aud": "Audience"}
 	mux.HandleFunc("GET /advancedsearch.php", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query().Get("q")
 		docs := []map[string]any{}
+		recording := func(id string) map[string]any {
+			return map[string]any{"identifier": id, "creator": "The Harbor Band", "date": "1999-07-04T00:00:00Z", "venue": "Pier Hall",
+				"coverage": "Port Town, ME", "collection": []string{"etree", band}, "publicdate": "2026-11-30T12:00:00Z",
+				"downloads": 1204, "week": 31}
+		}
 		switch {
+		// The front page (lma.Home): the featured band, its recordings in every row, and the same in the whole archive's.
+		case strings.Contains(q, "mediatype:collection") && strings.Contains(q, "identifier:("+band+")"):
+			docs = append(docs, map[string]any{"identifier": band, "title": "The Harbor Band", "item_count": len(shows)})
+		case strings.Contains(q, "collection:("+band+") AND mediatype:etree"):
+			docs = append(docs, recording("harbor1999-07-04.sbd"), recording("harbor1999-07-04.aud"))
+		case strings.HasPrefix(q, "collection:etree AND mediatype:etree AND NOT collection:("+band+")"):
+			// The rest of the archive: another invented band.
+			docs = append(docs, map[string]any{"identifier": other, "creator": "The Pier Quartet",
+				"date": "2001-05-05T00:00:00Z", "collection": []string{"etree", "PierQuartet"}, "week": 12, "downloads": 300})
 		case strings.Contains(q, "mediatype:collection"):
 			if strings.Contains(q, "harbor") {
 				docs = append(docs, map[string]any{"identifier": band, "title": "The Harbor Band", "item_count": len(shows)})
@@ -183,11 +203,20 @@ func devArchive(mux *http.ServeMux, dir string) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"response": map[string]any{"numFound": len(docs), "docs": docs}})
 	})
+	// Thumbnails: one 1x1 PNG for the band and each recording, as archive.org's /services/img answers.
+	mux.HandleFunc("GET /services/img/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if id := r.PathValue("id"); id != band && shows[id] == "" && id != other {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(devPNG)
+	})
 	mux.HandleFunc("GET /metadata/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		w.Header().Set("Content-Type", "application/json")
 		source, ok := shows[id]
-		if !ok {
+		if !ok && id != other {
 			_, _ = w.Write([]byte("{}"))
 			return
 		}
@@ -195,10 +224,16 @@ func devArchive(mux *http.ServeMux, dir string) {
 		if source == "Soundboard" {
 			colls = append(colls, "stream_only")
 		}
+		meta := map[string]any{"identifier": id, "mediatype": "etree", "title": "The Harbor Band Live at Pier Hall on 1999-07-04",
+			"creator": "The Harbor Band", "date": "1999-07-04", "venue": "Pier Hall", "coverage": "Port Town, ME", "source": source,
+			"collection": colls}
+		if id == other {
+			meta = map[string]any{"identifier": id, "mediatype": "etree", "title": "The Pier Quartet Live at the Boathouse on 2001-05-05",
+				"creator": "The Pier Quartet", "date": "2001-05-05", "venue": "The Boathouse", "coverage": "Port Town, ME", "source": "Audience",
+				"collection": []string{"PierQuartet", "etree"}}
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"metadata": map[string]any{"identifier": id, "mediatype": "etree", "title": "The Harbor Band Live at Pier Hall on 1999-07-04",
-				"creator": "The Harbor Band", "date": "1999-07-04", "venue": "Pier Hall", "coverage": "Port Town, ME", "source": source,
-				"collection": colls},
+			"metadata": meta,
 			"files": []map[string]any{
 				{"name": "t01.mp3", "format": "VBR MP3", "title": "Harbor Lights", "track": "1", "length": "00:20"},
 				{"name": "t02.mp3", "format": "VBR MP3", "title": "Low Tide", "track": "2", "length": "00:15"},
@@ -207,7 +242,7 @@ func devArchive(mux *http.ServeMux, dir string) {
 	})
 	mux.HandleFunc("GET /download/{id}/{file}", func(w http.ResponseWriter, r *http.Request) {
 		file := r.PathValue("file")
-		if _, ok := shows[r.PathValue("id")]; !ok || (file != "t01.mp3" && file != "t02.mp3") {
+		if _, ok := shows[r.PathValue("id")]; (!ok && r.PathValue("id") != other) || (file != "t01.mp3" && file != "t02.mp3") {
 			http.NotFound(w, r)
 			return
 		}

@@ -122,6 +122,8 @@ var noItemRoutes = map[string]string{
 // answers anyone more. Keep this narrow: an id that names a title, file or
 // stream of this server's own belongs in a probe, never here.
 var externalRoutes = map[string]string{
+	"GET /api/v1/lma/home":                               "the Live Music front page, built from archive.org searches; TestLMAHome covers it",
+	"GET /api/v1/lma/img/{id}":                           "archive.org's thumbnail for an item or band; TestLMAImage covers it",
 	"GET /api/v1/lma/artists":                            "archive.org's band search; TestLMA* cover it",
 	"GET /api/v1/lma/artists/{artist_id}":                "a band's years on archive.org; the id is an archive.org collection",
 	"GET /api/v1/lma/artists/{artist_id}/shows":          "a band's recordings in one year on archive.org",

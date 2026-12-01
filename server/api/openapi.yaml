@@ -3352,6 +3352,54 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /api/v1/lma/home:
+    get:
+      operationId: lmaHome
+      summary: >-
+        The Live Music front page: the featured bands (live_music_archive.featured, or the built-in jam band list)
+        and four rows of at most 20 recordings: the featured bands' newest uploads, their most played this week,
+        their most played ever, and the rest of the archive's most played this week (the featured bands left out).
+        At most 3 recordings of one band in a row. Built from archive.org
+        searches and kept 15 minutes; a row whose search failed comes back empty, and 502 only when every search
+        failed. A page with a failed row, or the failure itself, is kept one minute, so archive.org is not asked again
+        on every visit. Accounts and household profiles only; 404 lma_off when live_music_archive is off.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [featured, recent, popular_week, all_time, trending]
+                properties:
+                  featured:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: "#/components/schemas/LmaArtist" }
+                        - type: object
+                          required: [image_url]
+                          properties: { image_url: { type: string, description: The band's thumbnail on this server. } }
+                  recent: { type: array, items: { $ref: "#/components/schemas/LmaUpload" } }
+                  popular_week: { type: array, items: { $ref: "#/components/schemas/LmaUpload" } }
+                  all_time: { type: array, items: { $ref: "#/components/schemas/LmaUpload" } }
+                  trending: { type: array, items: { $ref: "#/components/schemas/LmaUpload" } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /api/v1/lma/img/{id}:
+    get:
+      operationId: lmaImage
+      summary: >-
+        archive.org's thumbnail for a recording or a band's collection, fetched by the server (JPEG, PNG, GIF or
+        WebP, at most 512 KB, kept a day), so clients never contact archive.org. 404 when archive.org has none.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: The image, content: { image/jpeg: {}, image/png: {}, image/gif: {}, image/webp: {} } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/lma/artists:
     get:
       operationId: lmaArtists
@@ -3497,6 +3545,20 @@ components:
         location: { type: string }
         source: { type: string, description: "The taper's own words: Soundboard, Audience, or a lineage." }
         rating: { type: number, description: "archive.org's average review, 0 when none." }
+    LmaUpload:
+      type: object
+      required: [id, artist, artist_id, date, venue, location, added, plays, plays_week, image_url]
+      properties:
+        id: { type: string }
+        artist: { type: string }
+        artist_id: { type: string, description: "The band's collection: the first featured one it is in, else its first." }
+        date: { type: string, description: YYYY-MM-DD, the night it was played. }
+        venue: { type: string }
+        location: { type: string }
+        added: { type: string, description: YYYY-MM-DD, the day it was put in the archive. }
+        plays: { type: integer, description: "archive.org's all-time count." }
+        plays_week: { type: integer, description: The last seven days' count. }
+        image_url: { type: string, description: The recording's thumbnail on this server. }
     LmaShow:
       type: object
       required: [id, title, artist, artist_id, date, venue, location, source, stream_only, tracks]

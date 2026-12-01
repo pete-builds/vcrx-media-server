@@ -148,7 +148,14 @@ Off by default. Turn it on in `vcrx.yaml` (or `VCRX_LIVE_MUSIC_ARCHIVE=true`):
 ```yaml
 live_music_archive:
   enabled: true
+  # Optional: the bands the front page is built around, as archive.org
+  # collection names (the end of archive.org/details/GratefulDead). Left out,
+  # it is a built-in list of about 35 jam bands and their neighbours, from the
+  # Grateful Dead and Widespread Panic to Goose and Giant Panda Guerilla Dub Squad.
+  featured: [GratefulDead, UmphreysMcGee, GiantPandaGuerillaDubSquad]
 ```
+
+**The front page.** Before any search, Live Music in the web app opens on a dashboard (the TV's follows): the featured bands with their pictures, then rows of their recordings (the newest uploads, the most played this week, the most played of all time, at most three of one band in a row) and the other bands trending this week: the rest of the archive's most played, the featured bands left out, which is where bands next to yours turn up. Every picture is archive.org's thumbnail for the band or the recording, fetched and passed on by the server (`GET /api/v1/lma/img/{id}`, kept a day), so clients still never contact archive.org. The page is built from five archive.org searches and kept 15 minutes; a row whose search fails is left out rather than failing the page, and such a page is kept one minute before archive.org is asked again. The search box shows at once; the front page fills in behind it.
 
 archive.org's Live Music Archive, its collection of live recordings that bands allow to be shared, in the web app: search for a band, pick a year, see each night with its recordings (soundboard, audience, matrix, with archive.org's rating), open one and play it in the music bar, which keeps playing across pages, with next, previous and the queue. The server asks archive.org when someone looks and stores nothing; each track's MP3 copy streams through the server (`GET /api/v1/lma/shows/{id}/tracks/{n}/stream`), byte ranges passed on, so the player seeks and clients never contact archive.org. Nothing is offered for download: many bands allow their soundboards to be streamed only, and archive.org refuses their lossless files. Listening is not kept in Activity. Accounts and household profiles only; invited devices and linked friends' servers get none of it.
 

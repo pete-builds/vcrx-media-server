@@ -491,6 +491,9 @@ func serve() error {
 	if lmaCfg := cfg.LiveMusicArchive; lmaCfg.Enabled {
 		archive := lma.New(lmaCfg.BaseURL, podcasts.Guard{AllowHosts: lmaCfg.AllowHosts})
 		archive.UserAgent = "VCRX/" + version + " (live music archive)"
+		if len(lmaCfg.Featured) > 0 {
+			archive.Featured = lmaCfg.Featured
+		}
 		if lmaCfg.BaseURL != "" || len(lmaCfg.AllowHosts) > 0 {
 			log.Warn("live_music_archive.base_url or allow_hosts is set; for development only", "base_url", lmaCfg.BaseURL, "hosts", lmaCfg.AllowHosts)
 		}

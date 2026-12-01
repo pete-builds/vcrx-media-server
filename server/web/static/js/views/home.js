@@ -164,7 +164,7 @@ async function feature(rows) {
 // scroller wraps a row's strip with Back and Next buttons for mouse users;
 // touch screens swipe and keyboards tab through the cards. The buttons hide at
 // either end and when everything fits.
-function scroller(strip, label) {
+export function scroller(strip, label) {
   const prev = h("button", { class: "row-arrow prev", type: "button", "aria-label": `Scroll ${label} back` }, icon("left"));
   const next = h("button", { class: "row-arrow next", type: "button", "aria-label": `Scroll ${label} forward` }, icon("right"));
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
