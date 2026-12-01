@@ -322,7 +322,7 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
                     LmaArtistScreen(it.arguments?.getString("id").orEmpty(), onShow = { id -> nav.navigate("lma/show/${Uri.encode(id)}") })
                 }
                 composable("lma/show/{id}", listOf(navArgument("id") { type = NavType.StringType })) {
-                    LmaShowScreen(it.arguments?.getString("id").orEmpty(), remote, onPlaying = openPlaying)
+                    LmaShowScreen(it.arguments?.getString("id").orEmpty(), remote, onPlaying = openPlaying, onArtist = { id -> nav.navigate("lma/artist/${Uri.encode(id)}") })
                 }
                 composable(Routes.DOWNLOADS) { DownloadsScreen(remote) }
                 composable(Routes.SETTINGS) { SettingsScreen(onSwitchProfile = { nav.navigate(Routes.PROFILES) }, onSignedOut = { nav.reset(Routes.LOGIN) }) }

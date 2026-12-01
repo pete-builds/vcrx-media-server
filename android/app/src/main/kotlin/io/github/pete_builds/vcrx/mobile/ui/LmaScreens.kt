@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -31,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +57,8 @@ fun LmaHomeScreen(onArtist: (String) -> Unit, onShow: (String) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     // What was searched: a search goes to archive.org, so only on the keyboard's search key.
     var searched by rememberSaveable { mutableStateOf("") }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(
             value = query,
@@ -61,10 +66,19 @@ fun LmaHomeScreen(onArtist: (String) -> Unit, onShow: (String) -> Unit) {
             label = { Text("Search for a band") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { searched = query.trim() }),
+            // Put the keyboard away on search, so it never covers the results.
+            keyboardActions = KeyboardActions(onSearch = {
+                searched = query.trim()
+                keyboard?.hide()
+                focus.clearFocus()
+            }),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         )
         if (searched.isNotEmpty()) {
+            QuietButton("Back to the front page", onClick = {
+                searched = ""
+                query = ""
+            }, modifier = Modifier.padding(horizontal = 8.dp))
             Loadable("lma-search:$searched", { api.lmaArtists(searched) }) { artists ->
                 if (artists.isEmpty()) return@Loadable Message("No band in the Live Music Archive matches \"$searched\".")
                 LazyColumn(Modifier.fillMaxSize()) {
@@ -89,7 +103,7 @@ fun LmaHomeScreen(onArtist: (String) -> Unit, onShow: (String) -> Unit) {
                             FrontRow("Featured bands") {
                                 items(home.featured, key = { it.id }) { a ->
                                     Column(Modifier.width(104.dp).clickable { onArtist(a.id) }, horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Art(api.absoluteUrl(a.imageUrl), Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape))
+                                        Art(a.imageUrl.takeIf { it.isNotBlank() }?.let(api::absoluteUrl), Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape))
                                         Text(a.name, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                                     }
                                 }
@@ -121,7 +135,7 @@ private fun FrontRow(title: String, content: androidx.compose.foundation.lazy.La
 private fun UploadCard(u: LmaUpload, note: String, onClick: () -> Unit) {
     val api = LocalContext.current.graph.api
     Column(Modifier.width(140.dp).clickable(onClick = onClick)) {
-        Art(api.absoluteUrl(u.imageUrl), Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)))
+        Art(u.imageUrl.takeIf { it.isNotBlank() }?.let(api::absoluteUrl), Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)))
         Text(u.artist.ifBlank { u.id }, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
         Text(LiveMusic.night(u.date, u.venue), style = MaterialTheme.typography.bodySmall, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(note, style = MaterialTheme.typography.bodySmall, color = Brand.Muted, maxLines = 1)
@@ -134,7 +148,7 @@ fun LmaArtistScreen(artistId: String, onShow: (String) -> Unit) {
     val api = LocalContext.current.graph.api
     Loadable("lma-artist:$artistId", { api.lmaArtist(artistId) }) { artist ->
         val years = LiveMusic.years(artist)
-        var year by rememberSaveable(artistId) { mutableStateOf(LiveMusic.pickYear(artist, null) ?: 0) }
+        var year by rememberSaveable(artistId) { mutableIntStateOf(LiveMusic.pickYear(artist, null) ?: 0) }
         Column(Modifier.fillMaxSize()) {
             Text(artist.name, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -174,14 +188,19 @@ fun LmaArtistScreen(artistId: String, onShow: (String) -> Unit) {
 
 /** A recording: its night and source, Play show, and its tracks; a track plays the show from there. */
 @Composable
-fun LmaShowScreen(showId: String, remote: MusicRemote?, onPlaying: () -> Unit) {
+fun LmaShowScreen(showId: String, remote: MusicRemote?, onPlaying: () -> Unit, onArtist: (String) -> Unit) {
     val api = LocalContext.current.graph.api
     Loadable("lma-show:$showId", { api.lmaShow(showId) }) { show ->
         val tracks = show.tracks.filter { it.streamUrl.isNotEmpty() }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
             item(key = "head") {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(show.artist, style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        show.artist,
+                        style = MaterialTheme.typography.headlineSmall,
+                        // The band's page, its years and nights, as on the web and the TV.
+                        modifier = if (show.artistId.isNotBlank()) Modifier.clickable { onArtist(show.artistId) } else Modifier,
+                    )
                     Text(LiveMusic.night(show.date, show.venue), style = MaterialTheme.typography.titleMedium)
                     if (show.location.isNotBlank()) Text(show.location, color = Brand.Muted)
                     if (show.source.isNotBlank()) Text(show.source, style = MaterialTheme.typography.bodySmall, color = Brand.Muted, maxLines = 4, overflow = TextOverflow.Ellipsis)

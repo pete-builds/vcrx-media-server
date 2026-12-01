@@ -22,6 +22,9 @@ class LmaBrowseIdTest {
 
     @Test
     fun playsAsMusicWithNoBookOrEpisodeRules() {
-        assertEquals(AudioKind.Music, BrowseId.audioKind(BrowseId.lmaTrack("x1", 1)))
+        // Parsed as a Live Music track first: an id nothing reads would count as music too.
+        val id = BrowseId.lmaTrack("x1", 1)
+        assertEquals(BrowseId.LmaTrack("x1", 1), BrowseId.parse(id))
+        assertEquals(AudioKind.Music, BrowseId.audioKind(id))
     }
 }
