@@ -36,6 +36,7 @@ import io.github.pete_builds.vcrx.mobile.music.PodcastPlayback
 import io.github.pete_builds.vcrx.mobile.music.ProgressClock
 import io.github.pete_builds.vcrx.mobile.music.SleepTimer
 import io.github.pete_builds.vcrx.mobile.net.ApiException
+import io.github.pete_builds.vcrx.mobile.net.LmaShow
 import io.github.pete_builds.vcrx.mobile.net.MusicAlbum
 import io.github.pete_builds.vcrx.mobile.net.MusicQueueRequest
 import io.github.pete_builds.vcrx.mobile.net.MusicTrack
@@ -46,6 +47,7 @@ import io.github.pete_builds.vcrx.mobile.net.audiobookListen
 import io.github.pete_builds.vcrx.mobile.net.audiobookQueue
 import io.github.pete_builds.vcrx.mobile.net.audiobooks
 import io.github.pete_builds.vcrx.mobile.net.audiobooksInProgress
+import io.github.pete_builds.vcrx.mobile.net.lmaShow
 import io.github.pete_builds.vcrx.mobile.net.musicAlbum
 import io.github.pete_builds.vcrx.mobile.net.musicAlbums
 import io.github.pete_builds.vcrx.mobile.net.musicArtist
@@ -711,6 +713,7 @@ class PlaybackService : MediaLibraryService() {
                 first is BrowseId.Show -> BrowseTree.showEpisodeToPlay(app.api.podcastShow(first.podcastId).episodes)
                     ?.let { episodeQueue(it.id) } ?: Resolved(emptyList(), 0)
                 first is BrowseId.DownloadedEpisode -> offlineEpisode(first.episodeId) ?: Resolved(emptyList(), 0)
+                first is BrowseId.LmaTrack -> lmaQueue(app.api.lmaShow(first.showId), first.n)
                 else -> Resolved(emptyList(), 0)
             }
         } catch (e: ApiException) {
@@ -828,6 +831,38 @@ class PlaybackService : MediaLibraryService() {
 
     /** The absolute URL for [path]; offline with no server address left, a placeholder the cache key alone resolves. */
     private fun urlFor(path: String): String = app.api.absoluteUrl(path) ?: "http://offline.invalid$path"
+
+    /**
+     * A Live Music Archive recording as the queue, from track [n]: its MP3
+     * copies streamed through VCRX. The items carry no track id, so no listen
+     * opens in Activity (the web and the TV count the server's own library
+     * only), and no artwork, which would need the server's sign-in to load.
+     */
+    private fun lmaQueue(show: LmaShow, n: Int): Resolved {
+        val tracks = show.tracks.filter { it.streamUrl.isNotEmpty() }
+        if (tracks.isEmpty()) {
+            say("This recording has no tracks to stream.")
+            return Resolved(emptyList(), 0)
+        }
+        val night = listOf(show.date, show.venue).filter { it.isNotBlank() }.joinToString(" · ")
+        val items = tracks.map { t ->
+            MediaItem.Builder()
+                .setMediaId(BrowseId.lmaTrack(show.id, t.n))
+                .setUri(Uri.parse(urlFor(t.streamUrl)))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(t.title.ifEmpty { "Track ${t.n}" })
+                        .setArtist(show.artist)
+                        .setAlbumTitle(night)
+                        .setIsBrowsable(false)
+                        .setIsPlayable(true)
+                        .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                        .build(),
+                )
+                .build()
+        }
+        return Resolved(items, tracks.indexOfFirst { it.n == n }.coerceAtLeast(0))
+    }
 
     private fun item(trackId: Long, title: String, artist: String, album: String, albumId: Long, path: String, cacheKey: String?): MediaItem {
         val art = ArtworkProvider.uri(this, ArtRef(ArtRef.ALBUM, albumId))
