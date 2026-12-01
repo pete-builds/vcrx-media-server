@@ -60,6 +60,8 @@ data class User(
     val podcasts: Boolean = false,
     /** From GET /me: the server searches a podcast directory, so Add podcast offers search as well as a feed URL. */
     @SerialName("podcast_search") val podcastSearch: Boolean = false,
+    /** From GET /me: the Live Music Archive is on and this is an account or profile (never an invited device). */
+    @SerialName("live_music_archive") val liveMusicArchive: Boolean = false,
 )
 
 @Serializable

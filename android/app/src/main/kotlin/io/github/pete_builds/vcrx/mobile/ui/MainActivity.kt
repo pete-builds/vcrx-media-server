@@ -3,6 +3,7 @@ package io.github.pete_builds.vcrx.mobile.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -96,6 +97,7 @@ private object Routes {
     const val AUDIOBOOKS = "audiobooks"
     const val PODCASTS = "podcasts"
     const val PODCAST_ADD = "podcasts/add"
+    const val LIVE_MUSIC = "lma"
     const val DOWNLOADS = "downloads"
     const val SETTINGS = "settings"
     const val NOW_PLAYING = "now"
@@ -170,6 +172,8 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
         if (features.audiobooks) add(Tab(Routes.AUDIOBOOKS, "Audiobooks") { painterResource(R.drawable.ic_book) })
         if (features.podcasts) add(Tab(Routes.PODCASTS, "Podcasts") { painterResource(R.drawable.ic_podcast) })
         if (me?.liveTv == true && online) add(Tab(Routes.IPTV, "IPTV") { painterResource(R.drawable.ic_iptv) })
+        // The Live Music Archive streams from archive.org through the server: online only, and never for an invited device (/me says so).
+        if (me?.liveMusicArchive == true && online) add(Tab(Routes.LIVE_MUSIC, "Live Music") { painterResource(R.drawable.ic_live_music) })
         add(Tab(Routes.DOWNLOADS, "Downloads") { painterResource(R.drawable.ic_download) })
     }
     val topLevel = tabs.any { it.route == route }
@@ -310,6 +314,15 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
                 }
                 composable("show/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
                     ShowScreen(it.arguments?.getLong("id") ?: 0, remote, onPlaying = openPlaying, onGone = { nav.popBackStack() })
+                }
+                composable(Routes.LIVE_MUSIC) {
+                    LmaHomeScreen(onArtist = { nav.navigate("lma/artist/${Uri.encode(it)}") }, onShow = { nav.navigate("lma/show/${Uri.encode(it)}") })
+                }
+                composable("lma/artist/{id}", listOf(navArgument("id") { type = NavType.StringType })) {
+                    LmaArtistScreen(it.arguments?.getString("id").orEmpty(), onShow = { id -> nav.navigate("lma/show/${Uri.encode(id)}") })
+                }
+                composable("lma/show/{id}", listOf(navArgument("id") { type = NavType.StringType })) {
+                    LmaShowScreen(it.arguments?.getString("id").orEmpty(), remote, onPlaying = openPlaying)
                 }
                 composable(Routes.DOWNLOADS) { DownloadsScreen(remote) }
                 composable(Routes.SETTINGS) { SettingsScreen(onSwitchProfile = { nav.navigate(Routes.PROFILES) }, onSignedOut = { nav.reset(Routes.LOGIN) }) }

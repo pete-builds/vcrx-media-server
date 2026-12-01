@@ -80,6 +80,9 @@ class MusicRemote(private val controller: MediaController) {
 
     fun playDownloadedEpisode(episodeId: Long) = playIds(listOf(BrowseId.downloadedEpisode(episodeId)))
 
+    /** A Live Music Archive recording, from track [n]. */
+    fun playLmaShow(showId: String, n: Int = 1) = playIds(listOf(BrowseId.lmaTrack(showId, n)))
+
     /** Back 15 s, across a book's files. */
     fun skipBack() = command(Commands.SKIP_BACK)
 

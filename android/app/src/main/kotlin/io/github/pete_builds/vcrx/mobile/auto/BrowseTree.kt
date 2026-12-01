@@ -300,6 +300,13 @@ sealed interface BrowseId {
     data class Episode(val episodeId: Long) : BrowseId
     data class DownloadedBook(val bookId: Long) : BrowseId
     data class DownloadedEpisode(val episodeId: Long) : BrowseId
+
+    /**
+     * Track [n] of a Live Music Archive recording, the show playing from
+     * there. Played from the app's own screens only: the tree Android Auto
+     * browses never offers the archive.
+     */
+    data class LmaTrack(val showId: String, val n: Int) : BrowseId
     data class Folder(val id: String) : BrowseId
 
     companion object {
@@ -314,6 +321,7 @@ sealed interface BrowseId {
         fun episode(id: Long) = "episode:$id"
         fun downloadedBook(id: Long) = "download:book:$id"
         fun downloadedEpisode(id: Long) = "download:episode:$id"
+        fun lmaTrack(showId: String, n: Int) = "lma:$showId/track:$n"
 
         fun parse(id: String): BrowseId? {
             val track = Regex("^album:(\\d+)/track:(\\d+)$").find(id)
@@ -327,6 +335,8 @@ sealed interface BrowseId {
             Regex("^episode:(\\d+)$").find(id)?.let { return Episode(it.groupValues[1].toLong()) }
             Regex("^download:book:(\\d+)$").find(id)?.let { return DownloadedBook(it.groupValues[1].toLong()) }
             Regex("^download:episode:(\\d+)$").find(id)?.let { return DownloadedEpisode(it.groupValues[1].toLong()) }
+            // An archive.org identifier, as the server checks it (lma.ValidID).
+            Regex("^lma:([A-Za-z0-9][A-Za-z0-9._-]{0,99})/track:(\\d{1,4})$").find(id)?.let { return LmaTrack(it.groupValues[1], it.groupValues[2].toInt()) }
             return if (id in FOLDERS) Folder(id) else null
         }
 
