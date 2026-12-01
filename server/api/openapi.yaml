@@ -3392,7 +3392,7 @@ paths:
       operationId: lmaImage
       summary: >-
         archive.org's thumbnail for a recording or a band's collection, fetched by the server (JPEG, PNG, GIF or
-        WebP, at most 2 MB, kept a day), so clients never contact archive.org. 404 when archive.org has none.
+        WebP, at most 512 KB, kept a day), so clients never contact archive.org. 404 when archive.org has none.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:

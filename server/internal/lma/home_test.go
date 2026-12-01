@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,6 +70,18 @@ func newHomeArchive(t *testing.T) (*homeArchive, *Client) {
 					{"identifier": "ob2026-11-01", "creator": "Other Band", "collection": []string{"stream_only", "etree", "OtherBand"}, "week": 900},
 					{"identifier": "bad id!", "creator": "Bad"},
 				}
+				// Then eight more bands, five recordings each, band by band, as a
+				// busy week looks: only a deep enough fetch fills the row at three a band.
+				for b := 1; b <= 8; b++ {
+					for i := 1; i <= 5; i++ {
+						docs = append(docs, map[string]any{"identifier": fmt.Sprintf("busy%d-%d", b, i),
+							"collection": []string{"etree", fmt.Sprintf("Busy%d", b)}, "week": 100 - b})
+					}
+				}
+				// archive.org answers at most rows= documents.
+				if n, _ := strconv.Atoi(r.URL.Query().Get("rows")); n > 0 && len(docs) > n {
+					docs = docs[:n]
+				}
 			case sortBy == "downloads desc":
 				// Five of one band: the row keeps three (perBand).
 				docs = []map[string]any{{"identifier": "fb1977-05-08.sbd", "creator": "First Band", "date": "1977-05-08T00:00:00Z",
@@ -128,9 +141,10 @@ func TestHomeRows(t *testing.T) {
 	if len(h.AllTime) != perBand || h.AllTime[0].ArtistID != "FirstBand" || h.AllTime[0].Plays != 1463686 || h.AllTime[0].PlaysWeek != 120 {
 		t.Fatalf("all time = %+v", h.AllTime)
 	}
-	// Trending is the whole archive: a band that is not featured is named by its own collection.
-	if len(h.Trending) != 1 || h.Trending[0].ArtistID != "OtherBand" {
-		t.Fatalf("trending = %+v", h.Trending)
+	// Trending is the rest of the archive: a band that is not featured is named
+	// by its own collection, and a busy week still fills the row, three a band.
+	if len(h.Trending) != homeRows || h.Trending[0].ArtistID != "OtherBand" || h.Trending[1].ID != "busy1-1" || h.Trending[4].ID != "busy2-1" {
+		t.Fatalf("trending = %d %+v", len(h.Trending), h.Trending)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -230,7 +244,7 @@ func TestHomeWithNoFeaturedBands(t *testing.T) {
 	a, c := newHomeArchive(t)
 	c.Featured = nil
 	h, err := c.Home(context.Background())
-	if err != nil || len(h.Trending) != 1 || len(h.Featured)+len(h.Recent)+len(h.Week)+len(h.AllTime) != 0 || a.searches.Load() != 1 {
+	if err != nil || len(h.Trending) != homeRows || len(h.Featured)+len(h.Recent)+len(h.Week)+len(h.AllTime) != 0 || a.searches.Load() != 1 {
 		t.Fatalf("no featured = %+v, %v, %d searches", h, err, a.searches.Load())
 	}
 	if h.Featured == nil || h.Recent == nil {

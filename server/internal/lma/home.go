@@ -15,7 +15,7 @@ import (
 // DefaultFeatured is the bands the Live Music Archive's front page is built
 // around when vcrx.yaml names none (live_music_archive.featured): jam bands
 // and their neighbours, each checked to have a collection in the archive on
-// 2026-12-01. Order is the order the Featured row shows them in.
+// 2026-11-30. Order is the order the Featured row shows them in.
 var DefaultFeatured = []string{
 	"GratefulDead", "WidespreadPanic", "UmphreysMcGee", "StringCheeseIncident", "moe", "DiscoBiscuits",
 	"GooseBand", "Twiddle", "GiantPandaGuerillaDubSquad", "Lotus", "Dopapod", "Spafford",
@@ -228,8 +228,8 @@ func (c *Client) keepHome(key string, h Home, err error, ttl time.Duration) (Hom
 	return h, err
 }
 
-// fewPerBand keeps at most per recordings of each band, in order, up to max.
-func fewPerBand(in []Upload, per, max int) []Upload {
+// fewPerBand keeps at most per recordings of each band, in order, up to limit.
+func fewPerBand(in []Upload, per, limit int) []Upload {
 	out := []Upload{}
 	seen := map[string]int{}
 	for _, u := range in {
@@ -242,7 +242,7 @@ func fewPerBand(in []Upload, per, max int) []Upload {
 		}
 		seen[band]++
 		out = append(out, u)
-		if len(out) == max {
+		if len(out) == limit {
 			break
 		}
 	}
