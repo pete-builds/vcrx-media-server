@@ -64,3 +64,38 @@ data class LmaShow(
     @SerialName("stream_only") val streamOnly: Boolean = false,
     val tracks: List<LmaTrack> = emptyList(),
 )
+
+/** A featured band on the front page, with its picture on the server. */
+@Serializable
+data class LmaFeatured(
+    val id: String,
+    val name: String = "",
+    val shows: Int = 0,
+    @SerialName("image_url") val imageUrl: String = "",
+)
+
+/** One recording on the front page, with how often it is played. */
+@Serializable
+data class LmaUpload(
+    val id: String,
+    val artist: String = "",
+    @SerialName("artist_id") val artistId: String = "",
+    val date: String = "",
+    val venue: String = "",
+    val location: String = "",
+    /** YYYY-MM-DD, the day it was put in the archive. */
+    val added: String = "",
+    val plays: Int = 0,
+    @SerialName("plays_week") val playsWeek: Int = 0,
+    @SerialName("image_url") val imageUrl: String = "",
+)
+
+/** GET /api/v1/lma/home: the featured bands and four rows of recordings. */
+@Serializable
+data class LmaHome(
+    val featured: List<LmaFeatured> = emptyList(),
+    val recent: List<LmaUpload> = emptyList(),
+    @SerialName("popular_week") val popularWeek: List<LmaUpload> = emptyList(),
+    @SerialName("all_time") val allTime: List<LmaUpload> = emptyList(),
+    val trending: List<LmaUpload> = emptyList(),
+)

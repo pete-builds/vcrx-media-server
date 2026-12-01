@@ -43,10 +43,12 @@ import io.github.pete_builds.vcrx.tv.music.MusicPlayer
 import io.github.pete_builds.vcrx.tv.net.ApiException
 import io.github.pete_builds.vcrx.tv.net.LmaArtist
 import io.github.pete_builds.vcrx.tv.net.LmaArtistYears
+import io.github.pete_builds.vcrx.tv.net.LmaHome
 import io.github.pete_builds.vcrx.tv.net.LmaRecording
 import io.github.pete_builds.vcrx.tv.net.LmaShow
 import io.github.pete_builds.vcrx.tv.net.lmaArtist
 import io.github.pete_builds.vcrx.tv.net.lmaArtists
+import io.github.pete_builds.vcrx.tv.net.lmaHome
 import io.github.pete_builds.vcrx.tv.net.lmaShow
 import io.github.pete_builds.vcrx.tv.net.lmaShows
 import io.github.pete_builds.vcrx.tv.ui.browse.BrowseFocus
@@ -61,6 +63,7 @@ import io.github.pete_builds.vcrx.tv.ui.components.LoadStateContent
 import io.github.pete_builds.vcrx.tv.ui.components.TvTextField
 import io.github.pete_builds.vcrx.tv.ui.graphViewModel
 import io.github.pete_builds.vcrx.tv.ui.music.LocalMusicNav
+import io.github.pete_builds.vcrx.tv.ui.music.MusicCard
 import io.github.pete_builds.vcrx.tv.ui.music.clock
 import io.github.pete_builds.vcrx.tv.ui.theme.Accent
 import io.github.pete_builds.vcrx.tv.ui.theme.Gray
@@ -105,6 +108,103 @@ class LmaSearchViewModel(private val graph: AppGraph) : ViewModel() {
                 LoadState.Failed(e)
             }
         }
+    }
+}
+
+class LmaHomeViewModel(private val graph: AppGraph) : ViewModel() {
+    var state by mutableStateOf<LoadState<LmaHome>>(LoadState.Loading)
+        private set
+
+    init {
+        load()
+    }
+
+    fun load() {
+        state = LoadState.Loading
+        viewModelScope.launch {
+            state = try {
+                LoadState.Ready(graph.api.lmaHome())
+            } catch (e: ApiException) {
+                LoadState.Failed(e)
+            }
+        }
+    }
+}
+
+// Front page cards share Browse's focus memory too, under ids of their own;
+// the row id tells apart one recording that is in two rows.
+private fun uploadKey(id: String) = -((id.hashCode().toLong() and 0xffffffffL) + (4L shl 40))
+
+private val CARD_WIDTH = 150.dp
+
+/**
+ * The front page under the search box, as on the web: the featured bands,
+ * then rows of their recordings and of other bands trending this week. A
+ * card opens the band or the recording; Up from the first row reaches search.
+ */
+@Composable
+private fun LmaFrontPage(focus: BrowseFocus) {
+    val vm = graphViewModel(key = "$LIVE_MUSIC:home") { LmaHomeViewModel(it) }
+    val api = LocalContext.current.graph.api
+    val nav = LocalMusicNav.current
+    LoadStateContent(vm.state, onRetry = vm::load) { home ->
+        val rows = remember(home) { LiveMusic.homeRows(home) }
+        if (home.featured.isEmpty() && rows.isEmpty()) {
+            EmptyView("Nothing on the front page", "archive.org answered with no recordings. Search for a band instead.")
+            return@LoadStateContent
+        }
+        LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            if (home.featured.isNotEmpty()) {
+                item(key = "featured") {
+                    FrontRow("Featured bands") {
+                        items(home.featured, key = { it.id }) { a ->
+                            MusicCard(
+                                title = a.name,
+                                subtitle = LiveMusic.recordingCount(a.shows),
+                                imageUrl = a.imageUrl.takeIf { it.isNotBlank() }?.let(api::absoluteUrl),
+                                round = true,
+                                width = CARD_WIDTH,
+                                onClick = {
+                                    focus.restoreItemId = bandKey(a.id)
+                                    focus.restoreRowId = "featured"
+                                    nav.openLmaArtist(a.id)
+                                },
+                                focusModifier = itemFocus(focus, bandKey(a.id), first = false, rowId = "featured"),
+                            )
+                        }
+                    }
+                }
+            }
+            rows.forEach { row ->
+                item(key = row.id) {
+                    FrontRow(row.title) {
+                        items(row.uploads, key = { it.id }) { u ->
+                            MusicCard(
+                                title = u.artist.ifBlank { u.id },
+                                subtitle = listOf(LiveMusic.uploadLine(u), row.note(u)).filter { it.isNotBlank() }.joinToString(" · "),
+                                imageUrl = u.imageUrl.takeIf { it.isNotBlank() }?.let(api::absoluteUrl),
+                                width = CARD_WIDTH,
+                                onClick = {
+                                    focus.restoreItemId = uploadKey(u.id)
+                                    focus.restoreRowId = row.id
+                                    nav.openLmaShow(u.id)
+                                },
+                                focusModifier = itemFocus(focus, uploadKey(u.id), first = false, rowId = row.id),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** One titled row of cards that scrolls sideways. */
+@Composable
+private fun FrontRow(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Label(title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 24.dp))
+        LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), content = content)
     }
 }
 
@@ -165,6 +265,8 @@ fun LmaSection(focus: BrowseFocus) {
                         }
                     }
                 }
+            } else {
+                LmaFrontPage(focus)
             }
         }
     }
