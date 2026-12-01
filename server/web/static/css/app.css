@@ -136,6 +136,19 @@ body.over-hero:not(.scrolled) .topbar {
   border-radius: var(--r-pill); background: var(--accent);
 }
 .nav-phone-only { display: none; }
+/* More: podcasts, audiobooks and Live Music, in a menu under its button. */
+.nav-more { position: relative; flex: none; margin-left: -22px; }
+.nav-more-btn { border: 0; background: none; cursor: pointer; font: inherit; font-size: var(--fs-body); }
+.nav-more-btn[aria-expanded="true"] { color: var(--text); }
+.nav-more-menu {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; min-width: 190px; padding: 6px;
+  display: grid; gap: 2px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgba(0,0,0,.5);
+}
+.nav-more-menu[hidden] { display: none; }
+.nav-more-link { padding: 9px 12px; border-radius: var(--r-control); color: var(--muted); white-space: nowrap; }
+.nav-more-link:hover, .nav-more-link:focus-visible { color: var(--text); background: var(--wash); outline: none; }
+.nav-more-link.active { color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
 .search { margin-left: auto; position: relative; }
 .search input {
   width: clamp(160px, 22vw, 300px); height: 36px; border: 1px solid transparent; border-radius: var(--r-pill); padding: 0 14px 0 36px;
@@ -669,7 +682,7 @@ kbd {
   :root { --topbar-h: 56px; }
   .topbar { gap: 10px; }
   .brand img { height: 22px; }
-  .nav, .nav-settings { display: none; }
+  .nav, .nav-settings, .nav-more { display: none; }
   .search { display: none; position: static; flex: 1; min-width: 0; margin-left: 0; }
   body.route-search .search { display: block; }
   body.route-search .brand { display: none; }

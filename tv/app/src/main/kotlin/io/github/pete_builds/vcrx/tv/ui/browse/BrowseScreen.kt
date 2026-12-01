@@ -203,6 +203,8 @@ fun BrowseScreen() {
     var anyFocus by remember { mutableStateOf(false) }
 
     val libraries = (vm.libraries as? LoadState.Ready)?.value.orEmpty()
+    // Podcasts, audiobooks and Live Music sit under More once there are two of them (RailMore).
+    val more = RailMore.places(libraries, vm.podcasts, vm.liveMusic)
     val entries = buildList {
         add(RailEntry(HOME, "Home", Icons.Filled.Home))
         libraries.forEach {
@@ -216,10 +218,11 @@ fun BrowseScreen() {
         if (vm.liveTv) add(RailEntry(LIVE, "IPTV", AppIcons.Live))
         if (vm.podcasts) add(RailEntry(PODCASTS, "Podcasts", AppIcons.Podcast))
         if (vm.liveMusic) add(RailEntry(LIVE_MUSIC, "Live Music", AppIcons.LiveMusic))
+        if (RailMore.grouped(more)) add(RailEntry(RailMore.KEY, "More", AppIcons.More))
         add(RailEntry(SEARCH, "Search", Icons.Filled.Search))
         if (vm.isAdmin) add(RailEntry(ACTIVITY, "Activity", Icons.Filled.PlayArrow))
         add(RailEntry(SETTINGS, "Settings", Icons.Filled.Settings))
-    }
+    }.filter { RailMore.inRail(it.key, more) }
 
     // Back walks outward: content to the rail, the rail to Home, Home's rail out of the app.
     BackHandler(enabled = !railHasFocus) { runCatching { railRequester.requestFocus() } }
@@ -245,6 +248,10 @@ fun BrowseScreen() {
                 section == LIVE -> LiveSection(vm.focus)
                 section == PODCASTS -> PodcastsSection(vm.focus)
                 section == LIVE_MUSIC -> LmaSection(vm.focus)
+                section == RailMore.KEY -> MoreSection(vm.focus, more) { key ->
+                    vm.section = key
+                    vm.focus.toContent = true
+                }
                 section.startsWith("library:") -> {
                     val library = libraries.firstOrNull { librarySection(it.id) == section }
                     when {
@@ -296,7 +303,7 @@ fun BrowseScreen() {
             // No brand in the pill: anything shown only while it is open would
             // change its height, and a centred pill would then move every icon.
             entries.forEach { entry ->
-                val selected = entry.key == vm.section
+                val selected = entry.key == RailMore.railKey(vm.section, more)
                 RailItem(
                     entry = entry,
                     selected = selected,

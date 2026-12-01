@@ -1403,10 +1403,11 @@ async function podcasts(s, evaluate, ids, ex) {
   const page = await evaluate(`${wait(`document.querySelector(".podcast-grid .podcast-card")`)}
     const c = document.querySelector('.podcast-grid .podcast-card[data-podcast="${showId}"]');
     return { card: !!c, badge: c && c.querySelector(".podcast-unplayed") ? c.querySelector(".podcast-unplayed").textContent : "",
-      nav: [...document.querySelectorAll("#nav a")].some((a) => a.getAttribute("href") === "#/podcasts") };`);
+      nav: [...document.querySelectorAll("#nav-more-menu a")].some((a) => a.getAttribute("href") === "#/podcasts") &&
+        ![...document.querySelectorAll("#nav a")].some((a) => a.getAttribute("href") === "#/podcasts") };`);
   if (!page.card) fail("podcasts", "the Podcasts page does not list the show");
   if (page.badge !== "2") fail("podcasts", `the show's unplayed badge says "${page.badge}"`);
-  if (!page.nav) fail("podcasts", "the top bar has no Podcasts link");
+  if (!page.nav) fail("podcasts", "Podcasts is not under the top bar's More (or is still in the bar itself)");
 
   await evaluate(`const b = document.querySelector("#music-bar .mb-btn[aria-label^='Stop']"); if (b) b.click();
     await new Promise((r) => setTimeout(r, 500));`);
@@ -1426,8 +1427,32 @@ async function liveMusicArchive(s, evaluate, ids, ex) {
     return;
   }
   const wait = (cond, n = 60) => `for (let i = 0; i < ${n} && !(${cond}); i++) await new Promise((r) => setTimeout(r, 150));`;
-  console.log("lma: search, open a band, open a show, play a track");
+  console.log("lma: the top bar's More menu, search, open a band, open a show, play a track");
   ex.reset();
+  // Podcasts, Audiobooks and Live Music sit under More in the top bar, not in it:
+  // the button opens the menu, Escape closes it, a choice goes there and closes it.
+  await s("Page.navigate", { url: `${base}/#/` });
+  const more = await evaluate(`${wait(`document.querySelector("#nav-more:not([hidden]) #nav-more-btn")`)}
+    const btn = document.getElementById("nav-more-btn"), menu = document.getElementById("nav-more-menu");
+    if (!btn || document.getElementById("nav-more").hidden) return null;
+    const bar = [...document.querySelectorAll("#nav a")].map((a) => a.textContent);
+    btn.click();
+    const opened = !menu.hidden && btn.getAttribute("aria-expanded") === "true";
+    const labels = [...menu.querySelectorAll("a")].map((a) => a.textContent);
+    btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const escaped = menu.hidden;
+    btn.click();
+    [...menu.querySelectorAll("a")].find((a) => a.getAttribute("href") === "#/lma").click();
+    ${wait(`location.hash === "#/lma" && document.querySelector(".lma-search input")`)}
+    return { bar, opened, labels, escaped, hash: location.hash, closed: menu.hidden, lit: btn.classList.contains("active") };`);
+  if (!more) {
+    fail("more", "the top bar has no More menu");
+  } else {
+    if (!more.opened || !more.escaped || !more.closed) fail("more", `the menu does not open and close: ${JSON.stringify(more)}`);
+    if (more.labels.join("|") !== "Podcasts|Audiobooks|Live Music") fail("more", `More holds ${JSON.stringify(more.labels)}`);
+    if (more.bar.some((t) => ["Podcasts", "Audiobooks", "Live Music"].includes(t))) fail("more", `the bar itself still lists ${JSON.stringify(more.bar)}`);
+    if (more.hash !== "#/lma" || !more.lit) fail("more", `choosing Live Music: ${JSON.stringify(more)}`);
+  }
   await s("Page.navigate", { url: `${base}/#/lma` });
   // The front page: the featured band with its picture, then rows of its recordings, each a link to the show.
   const home = await evaluate(`${wait(`document.querySelector(".lma-home .lma-card img.loaded")`, 80)}
@@ -1450,13 +1475,13 @@ async function liveMusicArchive(s, evaluate, ids, ex) {
     document.querySelector(".lma-search").requestSubmit();
     ${wait(`location.hash.includes("q=no") && document.querySelector(".lma-page .empty")`)}
     return { hash: location.hash, empty: document.querySelector(".lma-page .empty")?.textContent || "",
-      nav: [...document.querySelectorAll("#nav a")].some((a) => a.getAttribute("href") === "#/lma") };`);
+      nav: [...document.querySelectorAll("#nav-more-menu a")].some((a) => a.getAttribute("href") === "#/lma") };`);
   if (!none) {
     fail("lma", "the Live Music Archive page has no search box");
     return;
   }
   if (!none.empty.includes("No band")) fail("lma", `a search with no match shows ${JSON.stringify(none)}`);
-  if (!none.nav) fail("lma", "the top bar has no Live Music link");
+  if (!none.nav) fail("lma", "the top bar's More menu has no Live Music link");
   const band = await evaluate(`const input = document.querySelector(".lma-search input");
     input.value = "Harbor";
     document.querySelector(".lma-search").requestSubmit();

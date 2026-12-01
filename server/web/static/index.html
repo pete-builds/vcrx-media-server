@@ -34,6 +34,12 @@
   </button>
   <a class="brand" href="#/" aria-label="VCRX home"><img src="img/wordmark.png" alt="VCRX" width="134" height="27"></a>
   <nav class="nav" id="nav" aria-label="Libraries"></nav>
+  <!-- Podcasts, audiobooks and the Live Music Archive, beside the nav rather
+       than in it: the nav scrolls sideways, which would clip a menu. -->
+  <div class="nav-more" id="nav-more" hidden>
+    <button class="nav-link nav-more-btn" id="nav-more-btn" type="button" aria-expanded="false" aria-controls="nav-more-menu">More</button>
+    <div class="nav-more-menu" id="nav-more-menu" hidden></div>
+  </div>
   <form class="search" id="search" role="search">
     <input type="search" name="q" placeholder="Search" aria-label="Search titles" autocomplete="off">
   </form>

@@ -152,7 +152,7 @@ async function render() {
 }
 
 function markNav(path) {
-  for (const a of document.querySelectorAll("#nav a, #nav-user, #tabbar a, #more-sheet a")) {
+  for (const a of document.querySelectorAll("#nav a, #nav-user, #nav-more-menu a, #tabbar a, #more-sheet a")) {
     const target = a.getAttribute("href").slice(1);
     const on = target === "/" ? path === "/" : path === target || path.startsWith(target + "/") || path.startsWith(target + "?");
     a.classList.toggle("active", on);
@@ -161,18 +161,32 @@ function markNav(path) {
       else a.removeAttribute("aria-current");
     }
   }
-  // More is lit while one of its pages is open.
+  // More is lit while one of its pages is open, on the phone and in the top bar.
   const more = document.getElementById("more-btn");
   if (more) more.classList.toggle("active", !!document.querySelector("#more-sheet a.active"));
+  const barMore = document.getElementById("nav-more-btn");
+  if (barMore) barMore.classList.toggle("active", !!document.querySelector("#nav-more-menu a.active"));
+}
+
+// moreLinks are the places the top bar keeps under More: podcasts, the
+// audiobook libraries and the Live Music Archive, each when the user has it.
+export function moreLinks(me, libraries) {
+  const out = [];
+  if (me && me.podcasts) out.push({ href: "#/podcasts", label: "Podcasts" });
+  for (const lib of libraries) if (lib.kind === "audiobook") out.push({ href: libraryHref(lib), label: lib.name });
+  if (me && me.live_music_archive) out.push({ href: "#/lma", label: "Live Music" });
+  return out;
 }
 
 export function drawNav() {
   const nav = document.getElementById("nav");
   const links = [h("a", { class: "nav-link", href: "#/" }, "Home")];
-  for (const lib of state.libraries) links.push(h("a", { class: "nav-link", href: libraryHref(lib) }, lib.name));
+  for (const lib of state.libraries) if (lib.kind !== "audiobook") links.push(h("a", { class: "nav-link", href: libraryHref(lib) }, lib.name));
   if (state.me && state.me.live_tv) links.push(h("a", { class: "nav-link", href: "#/live" }, "IPTV"));
-  if (state.me && state.me.podcasts) links.push(h("a", { class: "nav-link", href: "#/podcasts" }, "Podcasts"));
-  if (state.me && state.me.live_music_archive) links.push(h("a", { class: "nav-link", href: "#/lma" }, "Live Music"));
+  // Under More when there are two or more; a lone one stays a plain link.
+  const more = moreLinks(state.me, state.libraries);
+  if (more.length === 1) links.push(h("a", { class: "nav-link", href: more[0].href }, more[0].label));
+  drawMore(more.length > 1 ? more : []);
   if (state.me && state.me.is_admin) links.push(h("a", { class: "nav-link", href: "#/activity" }, "Activity"));
   // On a phone the top bar has no room for Settings, so the menu carries it.
   links.push(h("a", { class: "nav-link nav-phone-only", href: "#/settings" }, "Settings"));
@@ -210,6 +224,42 @@ function drawTabs() {
   document.querySelector("#more-sheet nav").replaceChildren(...rest);
 }
 
+// drawMore fills the top bar's More menu, or hides it when it has nothing.
+function drawMore(links) {
+  const wrap = document.getElementById("nav-more");
+  if (!wrap) return;
+  setMoreMenu(false);
+  wrap.hidden = !links.length;
+  document.getElementById("nav-more-menu").replaceChildren(...links.map((l) =>
+    h("a", { class: "nav-more-link", href: l.href }, l.label)));
+}
+
+// The top bar's More menu drops down under its button; it closes on a
+// choice, on Escape, and on a click anywhere else.
+function setMoreMenu(open) {
+  const btn = document.getElementById("nav-more-btn");
+  const menu = document.getElementById("nav-more-menu");
+  if (!btn || !menu) return;
+  menu.hidden = !open;
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function installMoreMenu() {
+  const wrap = document.getElementById("nav-more");
+  const btn = document.getElementById("nav-more-btn");
+  if (!wrap || !btn) return;
+  btn.addEventListener("click", () => setMoreMenu(document.getElementById("nav-more-menu").hidden));
+  document.addEventListener("click", (e) => {
+    if (!wrap.contains(e.target) || e.target.closest(".nav-more-link")) setMoreMenu(false);
+  });
+  wrap.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !document.getElementById("nav-more-menu").hidden) {
+      setMoreMenu(false);
+      btn.focus();
+    }
+  });
+}
+
 // The phone's More sheet rises above the tab bar.
 function setSheet(open) {
   const sheet = document.getElementById("more-sheet");
@@ -242,6 +292,7 @@ function setMenu(open) {
 }
 
 function installChrome() {
+  installMoreMenu();
   const bar = document.getElementById("topbar");
   const btn = document.getElementById("menu-btn");
   const onScroll = () => document.body.classList.toggle("scrolled", window.scrollY > 8);
