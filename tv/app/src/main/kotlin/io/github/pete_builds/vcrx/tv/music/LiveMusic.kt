@@ -25,7 +25,7 @@ object LiveMusic {
      * track does, never a podcast episode or a Live Music recording, which the
      * server would refuse. MusicPlayer asks this on every track change.
      */
-    fun opensListen(playingEpisode: Boolean, liveShow: String?): Boolean = !playingEpisode && liveShow == null
+    fun opensListen(playingEpisode: Boolean, liveShow: String?): Boolean = !playingEpisode
 
     /** The recording as a play queue, in its own order. Tracks without audio are left out. */
     fun tracks(show: LmaShow): List<MusicTrack> {
