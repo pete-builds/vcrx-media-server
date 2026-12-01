@@ -299,3 +299,33 @@ func TestImageGuardRefusesLoopback(t *testing.T) {
 		t.Fatalf("loopback archive = %v, want refused", err)
 	}
 }
+
+// Two builds at once: one complete, then one with a failed row or none. The
+// later failure never replaces the complete page while it is fresh.
+func TestHomeFailedBuildKeepsAFreshCompletePage(t *testing.T) {
+	_, c := newHomeArchive(t)
+	now := time.Unix(1_800_000_000, 0)
+	c.Now = func() time.Time { return now }
+	k := strings.Join(c.featured(), " ") // the key Home itself uses
+	good := Home{Featured: []Artist{{ID: "FirstBand"}}, Recent: []Upload{{ID: "r"}}}
+	if h, err := c.keepHome(k, good, nil, homeTTL); err != nil || len(h.Recent) != 1 {
+		t.Fatalf("keep complete = %+v, %v", h, err)
+	}
+	if h, err := c.keepHome(k, Home{Featured: []Artist{{ID: "FirstBand"}}}, nil, homeRetry); err != nil || len(h.Recent) != 1 {
+		t.Fatalf("a partial build replaced a fresh complete page: %+v, %v", h, err)
+	}
+	if h, err := c.keepHome(k, Home{}, ErrUpstream, homeRetry); err != nil || len(h.Recent) != 1 {
+		t.Fatalf("a failed build replaced a fresh complete page: %+v, %v", h, err)
+	}
+	if got, err := c.Home(context.Background()); err != nil || len(got.Recent) != 1 || got.Recent[0].ID != "r" {
+		t.Fatalf("the cache lost the complete page: %+v, %v", got, err)
+	}
+	// Once the complete page has expired, or for another featured list, a partial build is kept.
+	now = now.Add(homeTTL + time.Second)
+	if h, _ := c.keepHome(k, Home{Featured: []Artist{{ID: "FirstBand"}}}, nil, homeRetry); len(h.Recent) != 0 {
+		t.Fatalf("an expired page outranked a new build: %+v", h)
+	}
+	if _, err := c.keepHome("other", Home{}, ErrUpstream, homeRetry); !errors.Is(err, ErrUpstream) {
+		t.Fatalf("another key = %v", err)
+	}
+}

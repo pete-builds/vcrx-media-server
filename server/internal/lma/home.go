@@ -186,12 +186,7 @@ func (c *Client) Home(ctx context.Context) (Home, error) {
 			}
 		}
 	}
-	keep := func(h Home, err error, ttl time.Duration) (Home, error) {
-		c.mu.Lock()
-		c.home = &homeCache{key: key, home: h, err: err, at: c.Now(), ttl: ttl}
-		c.mu.Unlock()
-		return h, err
-	}
+	keep := func(h Home, err error, ttl time.Duration) (Home, error) { return c.keepHome(key, h, err, ttl) }
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
 		// The visitor left: say nothing about archive.org, and keep nothing.
@@ -202,6 +197,20 @@ func (c *Client) Home(ctx context.Context) (Home, error) {
 		return keep(out, nil, homeRetry)
 	}
 	return keep(out, nil, homeTTL)
+}
+
+// keepHome stores a built page and returns what the caller should answer.
+// Two visitors can build the page at once; a build with a failed row, or
+// none at all, never replaces a complete page another build has just kept:
+// the caller answers with that page instead.
+func (c *Client) keepHome(key string, h Home, err error, ttl time.Duration) (Home, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cur := c.home; ttl != homeTTL && cur != nil && cur.key == key && cur.err == nil && cur.ttl == homeTTL && c.Now().Sub(cur.at) < cur.ttl {
+		return cur.home, nil
+	}
+	c.home = &homeCache{key: key, home: h, err: err, at: c.Now(), ttl: ttl}
+	return h, err
 }
 
 // uploads reads search documents as front-page recordings. The band is the
