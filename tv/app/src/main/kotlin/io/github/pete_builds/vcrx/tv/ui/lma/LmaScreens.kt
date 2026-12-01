@@ -126,9 +126,18 @@ class LmaHomeViewModel(private val graph: AppGraph) : ViewModel() {
      * that fails: the refresh each time Live Music comes back into view. The
      * server keeps the page 15 minutes, so asking often costs archive.org nothing.
      */
+    private var job: Job? = null
+
+    /**
+     * One load at a time: a quiet refresh while one runs (the first visit's
+     * load meets the resume refresh) is skipped, and Retry replaces it, so
+     * no late answer can overwrite a newer one.
+     */
     fun load(quiet: Boolean = false) {
+        if (quiet && job?.isActive == true) return
+        job?.cancel()
         if (!quiet) state = LoadState.Loading
-        viewModelScope.launch {
+        job = viewModelScope.launch {
             state = try {
                 LoadState.Ready(graph.api.lmaHome())
             } catch (e: ApiException) {
