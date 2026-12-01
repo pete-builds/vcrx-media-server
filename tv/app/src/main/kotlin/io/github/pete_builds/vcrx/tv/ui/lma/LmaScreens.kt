@@ -117,6 +117,10 @@ class LmaHomeViewModel(private val graph: AppGraph) : ViewModel() {
     var state by mutableStateOf<LoadState<LmaHome>>(LoadState.Loading)
         private set
 
+    // Above init, which starts the first load: declared after it, its
+    // initializer would run later and drop the first load's handle.
+    private var job: Job? = null
+
     init {
         load()
     }
@@ -126,8 +130,6 @@ class LmaHomeViewModel(private val graph: AppGraph) : ViewModel() {
      * that fails: the refresh each time Live Music comes back into view. The
      * server keeps the page 15 minutes, so asking often costs archive.org nothing.
      */
-    private var job: Job? = null
-
     /**
      * One load at a time: a quiet refresh while one runs (the first visit's
      * load meets the resume refresh) is skipped, and Retry replaces it, so
