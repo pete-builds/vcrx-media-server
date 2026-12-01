@@ -21,11 +21,11 @@ import io.github.pete_builds.vcrx.tv.AppGraph
 import io.github.pete_builds.vcrx.tv.caps.CapabilityProbe
 import io.github.pete_builds.vcrx.tv.net.ApiException
 import io.github.pete_builds.vcrx.tv.net.Capabilities
+import io.github.pete_builds.vcrx.tv.net.LmaShow
 import io.github.pete_builds.vcrx.tv.net.MusicQueueRequest
 import io.github.pete_builds.vcrx.tv.net.MusicStream
 import io.github.pete_builds.vcrx.tv.net.MusicTrack
 import io.github.pete_builds.vcrx.tv.net.PlaybackEvent
-import io.github.pete_builds.vcrx.tv.net.LmaShow
 import io.github.pete_builds.vcrx.tv.net.PodcastEpisode
 import io.github.pete_builds.vcrx.tv.net.PodcastProgressRequest
 import io.github.pete_builds.vcrx.tv.net.albumCoverUrl
@@ -346,7 +346,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
             // Media3 moved on by itself (the end of a track, or repeat): the
             // queue follows its index, and the next track is a new listen.
             if (p.currentMediaItemIndex != q.position) q.jumpTo(p.currentMediaItemIndex)
-            if (episode == null && liveShow == null) beginListen()
+            if (LiveMusic.opensListen(episode != null, liveShow)) beginListen()
             publish()
         }
 

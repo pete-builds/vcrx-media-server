@@ -76,7 +76,7 @@ class LmaSearchViewModel(private val graph: AppGraph) : ViewModel() {
     var results by mutableStateOf<LoadState<List<LmaArtist>>?>(null)
         private set
 
-    /** The words the results are for, so the empty message names what was searched. */
+    /** The words the results are for, so the empty message names what was searched and Retry repeats it. */
     var searched by mutableStateOf("")
         private set
     private var job: Job? = null
@@ -85,9 +85,14 @@ class LmaSearchViewModel(private val graph: AppGraph) : ViewModel() {
      * Searches when asked (the keyboard's search key or the button), never on
      * each keystroke: every search is a request to archive.org.
      */
-    fun search() {
-        val q = query.trim()
+    fun search() = submit(query.trim())
+
+    /** The search that failed, again, whatever the field says now. */
+    fun retry() = submit(searched)
+
+    private fun submit(q: String) {
         job?.cancel()
+        searched = q
         if (q.isEmpty()) {
             results = null
             return
@@ -99,7 +104,6 @@ class LmaSearchViewModel(private val graph: AppGraph) : ViewModel() {
             } catch (e: ApiException) {
                 LoadState.Failed(e)
             }
-            searched = q
         }
     }
 }
@@ -136,7 +140,7 @@ fun LmaSection(focus: BrowseFocus) {
         val results = vm.results
         Box(Modifier.padding(top = 8.dp)) {
             if (results != null) {
-                LoadStateContent(results, onRetry = vm::search) { artists ->
+                LoadStateContent(results, onRetry = vm::retry) { artists ->
                     if (artists.isEmpty()) {
                         EmptyView("No matches", "No band in the Live Music Archive matches \"${vm.searched}\".")
                     } else {
@@ -196,7 +200,9 @@ class LmaArtistViewModel(private val graph: AppGraph, private val artistId: Stri
         viewModelScope.launch {
             state = try {
                 val artist = graph.api.lmaArtist(artistId)
-                LoadState.Ready(LmaYearPage(artist, LiveMusic.pickYear(artist, wanted), LoadState.Loading))
+                val year = LiveMusic.pickYear(artist, wanted)
+                // No year to ask about: nothing to load, rather than a spinner that never ends.
+                LoadState.Ready(LmaYearPage(artist, year, if (year == null) LoadState.Ready(emptyList()) else LoadState.Loading))
             } catch (e: ApiException) {
                 LoadState.Failed(e)
             }
@@ -251,7 +257,11 @@ fun LmaArtistScreen(artistId: String, year: Int = 0) {
             LoadStateContent(page.shows, onRetry = { page.year?.let(vm::pickYear) }) { shows ->
                 val nights = remember(shows) { LiveMusic.nights(shows) }
                 if (nights.isEmpty()) {
-                    EmptyView("No recordings in ${page.year}", "Choose another year.")
+                    if (page.year == null) {
+                        EmptyView("No recordings", "archive.org lists no dated recordings for this band.")
+                    } else {
+                        EmptyView("No recordings in ${page.year}", "Choose another year.")
+                    }
                     LaunchedEffect(page.year) { runCatching { yearFocus.requestFocus() } }
                     return@LoadStateContent
                 }
@@ -263,7 +273,7 @@ fun LmaArtistScreen(artistId: String, year: Int = 0) {
                 val target = vm.lastShow?.takeIf { id -> shows.any { it.id == id } } ?: shows.first().id
                 LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     nights.forEach { night ->
-                        item(key = "night:${night.date}") {
+                        item(key = "night:${night.key}") {
                             Text(
                                 listOf(LiveMusic.night(night.date, night.venue), night.location).filter { it.isNotBlank() }.joinToString(" · "),
                                 style = MaterialTheme.typography.titleSmall,
@@ -282,7 +292,12 @@ fun LmaArtistScreen(artistId: String, year: Int = 0) {
                                 modifier = if (r.id == target) Modifier.focusRequester(showFocus) else Modifier,
                             ) {
                                 Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(r.source.ifBlank { "Recording" }, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(r.source.ifBlank { "Recording" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        LiveMusic.venueNote(night, r)?.let {
+                                            Text(it, style = MaterialTheme.typography.bodySmall, color = Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
                                     LiveMusic.rating(r)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Gray, modifier = Modifier.padding(start = 16.dp)) }
                                 }
                             }
@@ -343,7 +358,7 @@ fun LmaShowScreen(showId: String) {
                 BrandButton(
                     "Play show",
                     onClick = {
-                        player.playShow(show, tracks.first().n)
+                        player.playShow(show)
                         nav.openNowPlaying()
                     },
                     primary = true,

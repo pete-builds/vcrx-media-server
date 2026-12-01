@@ -16,9 +16,16 @@ import io.github.pete_builds.vcrx.tv.net.MusicTrack
 object LiveMusic {
     /**
      * A queue entry's id for track [n] of a recording. Negative, so it never
-     * matches a library track's id, and MusicPlayer never opens a listen for it.
+     * matches a library track's id in the queue or on the show page.
      */
     fun trackId(n: Int): Long = -n.toLong()
+
+    /**
+     * Whether a track that starts opens a listen in Activity: only a library
+     * track does, never a podcast episode or a Live Music recording, which the
+     * server would refuse. MusicPlayer asks this on every track change.
+     */
+    fun opensListen(playingEpisode: Boolean, liveShow: String?): Boolean = !playingEpisode && liveShow == null
 
     /** The recording as a play queue, in its own order. Tracks without audio are left out. */
     fun tracks(show: LmaShow): List<MusicTrack> {
@@ -31,7 +38,7 @@ object LiveMusic {
                 albumTitle = night,
                 durationMs = t.durationS.takeIf { it > 0 }?.let { (it * 1000).toLong() },
                 // archive.org's MP3 copy, passed through with byte ranges, so it seeks in place.
-                stream = MusicStream(url = t.streamUrl, protocol = "direct", mimeType = "audio/mpeg"),
+                stream = MusicStream(url = t.streamUrl, protocol = "progressive", mimeType = "audio/mpeg"),
             )
         }
     }
@@ -53,14 +60,24 @@ object LiveMusic {
         return wanted?.takeIf { it in all } ?: all.firstOrNull()
     }
 
-    /** A night and its recordings, as the server listed them. */
-    data class Night(val date: String, val venue: String, val location: String, val recordings: List<LmaRecording>)
+    /** A night and its recordings, as the server listed them. [key] is unique within a year. */
+    data class Night(val key: String, val date: String, val venue: String, val location: String, val recordings: List<LmaRecording>)
 
-    /** A year's recordings grouped by date, in the server's (date) order. */
+    /**
+     * A year's recordings grouped by date, in the server's (date) order, as
+     * the web groups them. Grouping by venue too would split one night
+     * whenever tapers spell the hall differently; a recording whose venue
+     * differs from its night's says so on its own row ([venueNote]). An
+     * undated recording is a night of its own, since nothing ties it to another.
+     */
     fun nights(recordings: List<LmaRecording>): List<Night> =
-        recordings.groupBy { it.date }.map { (date, recs) ->
-            Night(date, recs.first().venue, recs.first().location, recs)
+        recordings.groupBy { if (it.date.isBlank()) "id:${it.id}" else "date:${it.date}" }.map { (key, recs) ->
+            Night(key, recs.first().date, recs.first().venue, recs.first().location, recs)
         }
+
+    /** [r]'s own venue when it is not the one its night is headed with. */
+    fun venueNote(night: Night, r: LmaRecording): String? =
+        r.venue.takeIf { it.isNotBlank() && !it.equals(night.venue, ignoreCase = true) }
 
     /** "4.5 ★", or nothing for an unrated recording. */
     fun rating(r: LmaRecording): String? =

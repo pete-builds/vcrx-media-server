@@ -5,6 +5,7 @@ import io.github.pete_builds.vcrx.tv.net.LmaRecording
 import io.github.pete_builds.vcrx.tv.net.LmaShow
 import io.github.pete_builds.vcrx.tv.net.LmaTrack
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -45,8 +46,15 @@ class LiveMusicTest {
 
     @Test
     fun trackIdsNeverLookLikeLibraryTracks() {
-        // MusicPlayer opens a listen only for library tracks, whose ids are positive.
+        // Library track ids are positive; the show page marks the playing track by id.
         assertTrue(LiveMusic.tracks(show).all { it.id < 0 })
+    }
+
+    @Test
+    fun onlyLibraryTracksOpenListens() {
+        assertTrue(LiveMusic.opensListen(playingEpisode = false, liveShow = null))
+        assertFalse(LiveMusic.opensListen(playingEpisode = false, liveShow = "band1977-05-08.sbd"))
+        assertFalse(LiveMusic.opensListen(playingEpisode = true, liveShow = null))
     }
 
     @Test
@@ -85,6 +93,32 @@ class LiveMusicTest {
         assertEquals(listOf("1977-05-07", "1977-05-08"), nights.map { it.date })
         assertEquals(listOf("b", "c"), nights[1].recordings.map { it.id })
         assertEquals("Harbor Hall", nights[1].venue)
+    }
+
+    @Test
+    fun aSecondVenueOnOneDateIsNamedOnItsRow() {
+        val recs = listOf(
+            LmaRecording("b", "1977-05-08", "Harbor Hall", source = "SBD"),
+            LmaRecording("c", "1977-05-08", "harbor hall", source = "AUD"),
+            LmaRecording("d", "1977-05-08", "Late Club", source = "AUD"),
+            LmaRecording("e", "1977-05-08", "", source = "AUD"),
+        )
+        val night = LiveMusic.nights(recs).single()
+        assertEquals("Harbor Hall", night.venue)
+        assertEquals(listOf(null, null, "Late Club", null), recs.map { LiveMusic.venueNote(night, it) })
+    }
+
+    @Test
+    fun undatedRecordingsAreNightsOfTheirOwn() {
+        val recs = listOf(
+            LmaRecording("u1", "", "Pier Ballroom"),
+            LmaRecording("u2", "", "Late Club"),
+            LmaRecording("b", "1977-05-08", "Harbor Hall"),
+        )
+        val nights = LiveMusic.nights(recs)
+        assertEquals(3, nights.size)
+        assertEquals(nights.size, nights.map { it.key }.toSet().size)
+        assertEquals(listOf("Pier Ballroom", "Late Club", "Harbor Hall"), nights.map { it.venue })
     }
 
     @Test
