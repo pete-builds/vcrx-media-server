@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,15 @@ import (
 	"github.com/pete-builds/vcrx-media-server/server/internal/arr"
 	"github.com/pete-builds/vcrx-media-server/server/internal/markers"
 	"github.com/pete-builds/vcrx-media-server/server/internal/overlay"
+)
+
+// lmaCollection is an archive.org collection name, as lma.ValidID checks it;
+// lmaQueryWords are archive.org search's operators, which a collection name
+// that goes into a query must not be. lmaMaxFeatured is lma.MaxFeatured.
+var (
+	lmaCollection  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+	lmaQueryWords  = map[string]bool{"AND": true, "OR": true, "NOT": true, "TO": true}
+	lmaMaxFeatured = 60
 )
 
 // LibrarySpec is a library declared in vcrx.yaml. Libraries are matched by name and
@@ -78,6 +88,11 @@ type LiveMusicArchiveSpec struct {
 	// with AllowHosts naming its host; leave both empty on a real server.
 	BaseURL    string   `yaml:"base_url"`
 	AllowHosts []string `yaml:"allow_hosts"`
+	// Featured is the bands the Live Music front page is built around, as
+	// archive.org collection names (the last part of a band's address,
+	// archive.org/details/GratefulDead). Empty keeps the built-in list of jam
+	// bands and their neighbours.
+	Featured []string `yaml:"featured"`
 }
 
 // LiveSourceSpec is one M3U playlist: m3u is an http(s) URL or an absolute
@@ -402,6 +417,7 @@ func Load() (Config, error) {
 	boolean("VCRX_LIVE_MUSIC_ARCHIVE", &c.LiveMusicArchive.Enabled)
 	str("VCRX_LIVE_MUSIC_ARCHIVE_URL", &c.LiveMusicArchive.BaseURL)
 	list("VCRX_LIVE_MUSIC_ARCHIVE_ALLOW_HOSTS", &c.LiveMusicArchive.AllowHosts)
+	list("VCRX_LIVE_MUSIC_ARCHIVE_FEATURED", &c.LiveMusicArchive.Featured)
 
 	for i := range c.LiveTV.Sources {
 		src := &c.LiveTV.Sources[i]
@@ -525,6 +541,14 @@ func (c *Config) validate() error {
 	for _, h := range c.LiveMusicArchive.AllowHosts {
 		if strings.TrimSpace(h) == "" || strings.ContainsAny(h, "/ ") {
 			errs = append(errs, fmt.Errorf("live_music_archive.allow_hosts %q must be a host or host:port", h))
+		}
+	}
+	if n := len(c.LiveMusicArchive.Featured); n > lmaMaxFeatured {
+		errs = append(errs, fmt.Errorf("live_music_archive.featured names %d bands; at most %d", n, lmaMaxFeatured))
+	}
+	for _, id := range c.LiveMusicArchive.Featured {
+		if !lmaCollection.MatchString(id) || lmaQueryWords[strings.ToUpper(id)] {
+			errs = append(errs, fmt.Errorf("live_music_archive.featured %q is not an archive.org collection name (as in archive.org/details/GratefulDead)", id))
 		}
 	}
 	seen := map[string]bool{}

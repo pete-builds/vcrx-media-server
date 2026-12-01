@@ -37,6 +37,9 @@ func withLMA(t *testing.T, f *fixture) *fakeLMA {
 			switch {
 			case strings.Contains(q, "mediatype:collection"):
 				docs = []map[string]any{{"identifier": "TestBand", "title": "Test Band", "item_count": 1}}
+			case strings.Contains(q, "collection:(TestBand) AND mediatype:etree"):
+				docs = []map[string]any{{"identifier": "tb1999-04-01.sbd", "creator": "Test Band", "date": "1999-04-01T00:00:00Z",
+					"collection": []string{"etree", "TestBand"}, "downloads": 12, "week": 2, "publicdate": "2026-11-30T10:00:00Z"}}
 			case strings.Contains(q, "year:1999"):
 				docs = []map[string]any{{"identifier": "tb1999-04-01.sbd", "date": "1999-04-01T00:00:00Z", "venue": "Hall", "source": "Soundboard"}}
 			case strings.Contains(q, "collection:TestBand") && !strings.Contains(q, "year:"):
@@ -51,6 +54,12 @@ func withLMA(t *testing.T, f *fixture) *fakeLMA {
 				         {"name":"t1.flac","format":"Flac","track":"1"}]}`)
 		case "/metadata/feature-film":
 			_, _ = io.WriteString(w, `{"metadata":{"identifier":"feature-film","mediatype":"movies","collection":["feature_films"]},"files":[]}`)
+		case "/services/img/TestBand", "/services/img/tb1999-04-01.sbd":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = io.WriteString(w, "JFIF-thumbnail")
+		case "/services/img/script":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<script>alert(1)</script>")
 		case "/download/tb1999-04-01.sbd/t2.mp3":
 			body := "ID3-second-song-audio"
 			w.Header().Set("Content-Type", "audio/mpeg")
@@ -70,6 +79,7 @@ func withLMA(t *testing.T, f *fixture) *fakeLMA {
 	t.Cleanup(a.srv.Close)
 	u, _ := url.Parse(a.srv.URL)
 	f.srv.LMA = lma.New(a.srv.URL, podcasts.Guard{AllowHosts: []string{u.Host}})
+	f.srv.LMA.Featured = []string{"TestBand"}
 	return a
 }
 
@@ -100,7 +110,7 @@ func TestLMAOffAndAccountsOnly(t *testing.T) {
 			t.Error("offered to an invited device or linked server")
 		}
 		for _, rt := range f.srv.lmaRoutes() {
-			path := strings.NewReplacer("{artist_id}", "TestBand", "{show_id}", "tb1999-04-01.sbd", "{n}", "1").Replace(rt.Path)
+			path := strings.NewReplacer("{artist_id}", "TestBand", "{show_id}", "tb1999-04-01.sbd", "{n}", "1", "{id}", "TestBand").Replace(rt.Path)
 			if r := f.do(rt.Method, path, tok, nil); r.code != http.StatusForbidden || (rt.Method != "HEAD" && !strings.Contains(string(r.body), "accounts_only")) {
 				t.Errorf("%s %s: %d %.120s, want 403 accounts_only", rt.Method, rt.Path, r.code, r.body)
 			}
@@ -172,5 +182,74 @@ func TestLMABrowseAndStream(t *testing.T) {
 	a.down.Store(true)
 	if r := f.do("GET", "/api/v1/lma/artists?q=other", f.friendTok, nil); r.code != 502 || !strings.Contains(string(r.body), "archive.org did not answer") {
 		t.Fatalf("archive.org down: %d %s", r.code, r.body)
+	}
+}
+
+func TestLMAHome(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	withLMA(t, f)
+	type upload struct {
+		ID       string `json:"id"`
+		ArtistID string `json:"artist_id"`
+		Date     string `json:"date"`
+		Added    string `json:"added"`
+		Plays    int    `json:"plays"`
+		ImageURL string `json:"image_url"`
+	}
+	var home struct {
+		Featured []struct {
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			ImageURL string `json:"image_url"`
+		} `json:"featured"`
+		Recent      []upload `json:"recent"`
+		PopularWeek []upload `json:"popular_week"`
+		AllTime     []upload `json:"all_time"`
+		Trending    []upload `json:"trending"`
+	}
+	r := f.do("GET", "/api/v1/lma/home", f.friendTok, nil)
+	r.json(t, &home)
+	if len(home.Featured) != 1 || home.Featured[0].ID != "TestBand" || home.Featured[0].ImageURL != "/api/v1/lma/img/TestBand" {
+		t.Fatalf("featured = %+v", home.Featured)
+	}
+	want := upload{ID: "tb1999-04-01.sbd", ArtistID: "TestBand", Date: "1999-04-01", Added: "2026-11-30", Plays: 12, ImageURL: "/api/v1/lma/img/tb1999-04-01.sbd"}
+	for name, row := range map[string][]upload{"recent": home.Recent, "popular_week": home.PopularWeek, "all_time": home.AllTime} {
+		if len(row) != 1 || row[0] != want {
+			t.Errorf("%s = %+v", name, row)
+		}
+	}
+	// The whole archive's row is there even when empty: [] rather than null.
+	if home.Trending == nil || !strings.Contains(string(r.body), `"trending":[]`) {
+		t.Errorf("trending = %s", r.body)
+	}
+}
+
+func TestLMAImage(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	a := withLMA(t, f)
+	r := f.do("GET", "/api/v1/lma/img/TestBand", f.friendTok, nil)
+	if r.code != 200 || string(r.body) != "JFIF-thumbnail" || r.hdr.Get("Content-Type") != "image/jpeg" ||
+		!strings.Contains(r.hdr.Get("Content-Security-Policy"), "sandbox") || r.hdr.Get("X-Content-Type-Options") != "nosniff" ||
+		!strings.HasPrefix(r.hdr.Get("Cache-Control"), "private") {
+		t.Fatalf("image: %d %q %v", r.code, r.body, r.hdr)
+	}
+	// Something that is not an image is never passed on.
+	if r := f.do("GET", "/api/v1/lma/img/script", f.friendTok, nil); r.code != 502 || strings.Contains(string(r.body), "<script>") {
+		t.Fatalf("html as an image: %d %s", r.code, r.body)
+	}
+	for _, path := range []string{"/api/v1/lma/img/NoImage", "/api/v1/lma/img/bad%20id"} {
+		if r := f.do("GET", path, f.friendTok, nil); r.code != 404 {
+			t.Errorf("%s: %d %s, want 404", path, r.code, r.body)
+		}
+	}
+	// Kept by the server: archive.org down does not take a seen thumbnail with it.
+	a.down.Store(true)
+	if r := f.do("GET", "/api/v1/lma/img/TestBand", f.friendTok, nil); r.code != 200 {
+		t.Fatalf("cached image with archive.org down: %d", r.code)
+	}
+	if r := f.do("GET", "/api/v1/lma/img/tb1999-04-01.sbd", f.friendTok, nil); r.code != 502 {
+		t.Fatalf("uncached image with archive.org down: %d", r.code)
 	}
 }

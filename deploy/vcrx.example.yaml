@@ -113,6 +113,9 @@ server_name: VCRX
 # to archive.org. See docs/SECURITY-AND-PRIVACY.md.
 #live_music_archive:
 #  enabled: true
+#  # The bands its front page is built around (archive.org collection names);
+#  # left out, a built-in list of jam bands and their neighbours.
+#  featured: [GratefulDead, UmphreysMcGee, GiantPandaGuerillaDubSquad]
 
 # Radarr and Sonarr webhooks find the folder by name in a library. If they see
 # the NAS at another path and folder names differ, map their prefix to VCRX's.

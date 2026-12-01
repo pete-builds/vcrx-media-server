@@ -56,11 +56,15 @@ type Client struct {
 	HTTP      *http.Client
 	Stream    *http.Client
 	UserAgent string
-	// Now is the clock for the show cache; tests replace it.
+	// Now is the clock for the caches; tests replace it.
 	Now func() time.Time
+	// Featured is the bands the front page (Home) is built around.
+	Featured []string
 
-	mu    sync.Mutex
-	shows map[string]cached
+	mu     sync.Mutex
+	shows  map[string]cached
+	home   *homeCache
+	images map[string]imageEntry
 }
 
 type cached struct {
@@ -85,7 +89,8 @@ func New(base string, g podcasts.Guard) *Client {
 		base = DefaultBase
 	}
 	return &Client{Base: strings.TrimRight(base, "/"), Guard: g, HTTP: g.Client(15 * time.Second),
-		Stream: g.Client(20 * time.Second), UserAgent: "VCRX live music archive", Now: time.Now, shows: map[string]cached{}}
+		Stream: g.Client(20 * time.Second), UserAgent: "VCRX live music archive", Now: time.Now,
+		Featured: append([]string(nil), DefaultFeatured...), shows: map[string]cached{}, images: map[string]imageEntry{}}
 }
 
 // Artist is a band's collection in the Live Music Archive.

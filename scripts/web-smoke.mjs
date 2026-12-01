@@ -1418,6 +1418,8 @@ async function podcasts(s, evaluate, ids, ex) {
 // lists the year's two recordings of one night under one heading, a show
 // lists its MP3 tracks and says the soundboard is stream-only, and pressing a
 // track plays it through VCRX in the music bar, which links back to the show.
+// Before any search, the page is the front page: the featured band and rows
+// of its recordings, every picture served by VCRX.
 async function liveMusicArchive(s, evaluate, ids, ex) {
   if (!ids.lma) {
     fail("lma", "the Live Music Archive is off for this user (run against scripts/dev-server.sh)");
@@ -1427,6 +1429,20 @@ async function liveMusicArchive(s, evaluate, ids, ex) {
   console.log("lma: search, open a band, open a show, play a track");
   ex.reset();
   await s("Page.navigate", { url: `${base}/#/lma` });
+  // The front page: the featured band with its picture, then rows of its recordings, each a link to the show.
+  const home = await evaluate(`${wait(`document.querySelector(".lma-home .lma-card img.loaded")`, 80)}
+    const band = document.querySelector(".lma-home .artist-card");
+    return { band: band?.querySelector(".title")?.textContent || "", bandHref: band?.getAttribute("href") || "",
+      bandImg: band?.querySelector("img")?.naturalWidth || 0,
+      rows: [...document.querySelectorAll(".lma-home .row-head h2")].map((e) => e.textContent),
+      cardHref: document.querySelector(".lma-home .lma-card")?.getAttribute("href") || "",
+      cardImg: document.querySelector(".lma-home .lma-card img")?.getAttribute("src") || "" };`);
+  if (home.band !== "The Harbor Band" || home.bandHref !== "#/lma/artist/HarborBand" || home.bandImg !== 1)
+    fail("lma", `the front page's featured band: ${JSON.stringify(home)}`);
+  if (home.rows.join("|") !== "Featured bands|New uploads|Popular this week|Most played of all time|Trending across the archive")
+    fail("lma", `the front page's rows: ${JSON.stringify(home.rows)}`);
+  if (!home.cardHref.startsWith("#/lma/show/harbor1999-07-04.") || !home.cardImg.startsWith("/api/v1/lma/img/harbor1999-07-04."))
+    fail("lma", `a front page card: ${JSON.stringify(home)}`);
   const none = await evaluate(`${wait(`document.querySelector(".lma-search input")`)}
     const input = document.querySelector(".lma-search input");
     if (!input) return null;

@@ -15,7 +15,7 @@ const artistUrl = (artistId, w) => `/api/v1/music/artists/${artistId}/image?widt
 
 // squareArt is a cover (or an artist's picture), or the title on a dark
 // gradient when there is none.
-function squareArt(src, title, { round = false } = {}) {
+export function squareArt(src, title, { round = false } = {}) {
   const art = h("div", { class: "art music-art" + (round ? " round" : "") });
   const placeholder = () => art.prepend(h("div", { class: "placeholder" }, h("span", {}, title || "")));
   if (src) art.append(fadeImg(src, { onFail: placeholder }));

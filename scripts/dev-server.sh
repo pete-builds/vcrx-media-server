@@ -393,6 +393,7 @@ live_music_archive:
   # archive.org. A real server leaves both out.
   base_url: "$feed_base"
   allow_hosts: ["127.0.0.1:$feed_port"]
+  featured: [HarborBand]
 YAML
 
 export VCRX_CONFIG_DIR="$dir/config" VCRX_CACHE_DIR="$dir/cache" VCRX_MEDIA_ROOTS="$media"
