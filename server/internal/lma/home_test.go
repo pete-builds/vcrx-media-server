@@ -320,12 +320,17 @@ func TestHomeFailedBuildKeepsAFreshCompletePage(t *testing.T) {
 	if got, err := c.Home(context.Background()); err != nil || len(got.Recent) != 1 || got.Recent[0].ID != "r" {
 		t.Fatalf("the cache lost the complete page: %+v, %v", got, err)
 	}
-	// Once the complete page has expired, or for another featured list, a partial build is kept.
+	// A failed build for another featured list is that list's answer, even
+	// with this list's complete page fresh: one list's page never answers another's.
+	if h, err := c.keepHome("other", Home{}, ErrUpstream, homeRetry); !errors.Is(err, ErrUpstream) || len(h.Recent) != 0 {
+		t.Fatalf("another key = %+v, %v", h, err)
+	}
+	// Once the complete page has expired, a partial build is kept.
+	if _, err := c.keepHome(k, good, nil, homeTTL); err != nil {
+		t.Fatal(err)
+	}
 	now = now.Add(homeTTL + time.Second)
 	if h, _ := c.keepHome(k, Home{Featured: []Artist{{ID: "FirstBand"}}}, nil, homeRetry); len(h.Recent) != 0 {
 		t.Fatalf("an expired page outranked a new build: %+v", h)
-	}
-	if _, err := c.keepHome("other", Home{}, ErrUpstream, homeRetry); !errors.Is(err, ErrUpstream) {
-		t.Fatalf("another key = %v", err)
 	}
 }
