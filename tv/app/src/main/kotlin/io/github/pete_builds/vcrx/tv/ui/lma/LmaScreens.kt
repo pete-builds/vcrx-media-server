@@ -275,7 +275,7 @@ fun LmaArtistScreen(artistId: String, year: Int = 0) {
                     nights.forEach { night ->
                         item(key = "night:${night.key}") {
                             Text(
-                                listOf(LiveMusic.night(night.date, night.venue), night.location).filter { it.isNotBlank() }.joinToString(" · "),
+                                LiveMusic.heading(night),
                                 style = MaterialTheme.typography.titleSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

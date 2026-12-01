@@ -102,10 +102,11 @@ class LiveMusicTest {
             LmaRecording("c", "1977-05-08", "harbor hall", source = "AUD"),
             LmaRecording("d", "1977-05-08", "Late Club", source = "AUD"),
             LmaRecording("e", "1977-05-08", "", source = "AUD"),
+            LmaRecording("f", "1977-05-08", " Harbor  Hall ", source = "AUD"),
         )
         val night = LiveMusic.nights(recs).single()
         assertEquals("Harbor Hall", night.venue)
-        assertEquals(listOf(null, null, "Late Club", null), recs.map { LiveMusic.venueNote(night, it) })
+        assertEquals(listOf(null, null, "Late Club", null, null), recs.map { LiveMusic.venueNote(night, it) })
     }
 
     @Test
@@ -119,6 +120,13 @@ class LiveMusicTest {
         assertEquals(3, nights.size)
         assertEquals(nights.size, nights.map { it.key }.toSet().size)
         assertEquals(listOf("Pier Ballroom", "Late Club", "Harbor Hall"), nights.map { it.venue })
+    }
+
+    @Test
+    fun headings() {
+        val n = LiveMusic.nights(listOf(LmaRecording("b", "1977-05-08", "Harbor Hall", "Port Town"))).single()
+        assertEquals("1977-05-08 · Harbor Hall · Port Town", LiveMusic.heading(n))
+        assertEquals("Undated", LiveMusic.heading(LiveMusic.nights(listOf(LmaRecording("u"))).single()))
     }
 
     @Test

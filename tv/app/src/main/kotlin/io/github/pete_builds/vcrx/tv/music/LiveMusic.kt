@@ -75,9 +75,17 @@ object LiveMusic {
             Night(key, recs.first().date, recs.first().venue, recs.first().location, recs)
         }
 
-    /** [r]'s own venue when it is not the one its night is headed with. */
-    fun venueNote(night: Night, r: LmaRecording): String? =
-        r.venue.takeIf { it.isNotBlank() && !it.equals(night.venue, ignoreCase = true) }
+    /** A night's heading: "1977-05-08 · Harbor Hall · Port Town", or "Undated" when archive.org gave none of them. */
+    fun heading(n: Night): String =
+        listOf(night(n.date, n.venue), n.location).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty { "Undated" }
+
+    /** [r]'s own venue when it is not the one its night is headed with (case and spacing aside). */
+    fun venueNote(night: Night, r: LmaRecording): String? {
+        val own = squash(r.venue)
+        return own.takeIf { it.isNotEmpty() && !it.equals(squash(night.venue), ignoreCase = true) }
+    }
+
+    private fun squash(s: String): String = s.trim().replace(Regex("\\s+"), " ")
 
     /** "4.5 ★", or nothing for an unrated recording. */
     fun rating(r: LmaRecording): String? =
