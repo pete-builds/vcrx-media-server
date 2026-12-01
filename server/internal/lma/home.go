@@ -36,9 +36,12 @@ const (
 	// homeRows is how many recordings each row of the front page holds, and
 	// perBand how many of them one band may take; a row is built from the
 	// first fetchRows answers, so one band's busy week does not fill it.
+	// Measured live on 2026-11-30 with the default bands: the top 100 by plays
+	// this week held 4 bands (8 cards), by plays ever 8 (13 cards); the top
+	// 300 filled both rows (10 and 13 bands), at 0.7 and 1.3 MB an answer.
 	homeRows  = 20
 	perBand   = 3
-	fetchRows = 100
+	fetchRows = 300
 	// MaxFeatured bounds the featured list, which goes into one query.
 	MaxFeatured = 60
 	// maxImage is the largest thumbnail passed on; archive.org's are 10 to 30
