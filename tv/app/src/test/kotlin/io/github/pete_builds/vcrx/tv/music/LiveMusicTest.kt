@@ -147,9 +147,17 @@ class LiveMusicTest {
         val rows = LiveMusic.homeRows(LmaHome(recent = listOf(u), allTime = listOf(u), trending = listOf(u)))
         assertEquals(listOf("recent", "all_time", "trending"), rows.map { it.id })
         assertEquals(listOf("New uploads", "Most played of all time", "Other bands trending this week"), rows.map { it.title })
-        assertEquals(listOf("Added 2026-12-01", "1.5M plays", "3,556 this week"), rows.map { it.note(u) })
+        assertEquals(listOf("Added Dec 1, 2026", "1.5M plays", "3,556 this week"), rows.map { it.note(u) })
         assertEquals("1977-05-08 · Harbor Hall", LiveMusic.uploadLine(u))
         assertEquals(emptyList<LiveMusic.HomeRow>(), LiveMusic.homeRows(LmaHome()))
+    }
+
+    @Test
+    fun shortDates() {
+        assertEquals("Dec 1, 2026", LiveMusic.shortDate("2026-12-01"))
+        assertEquals("May 8, 1977", LiveMusic.shortDate("1977-05-08"))
+        assertEquals("", LiveMusic.shortDate(""))
+        assertEquals("1977", LiveMusic.shortDate("1977"))
     }
 
     @Test

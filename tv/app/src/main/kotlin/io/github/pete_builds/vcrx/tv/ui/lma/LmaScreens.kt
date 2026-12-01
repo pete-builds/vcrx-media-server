@@ -28,11 +28,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewModelScope
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -119,13 +121,18 @@ class LmaHomeViewModel(private val graph: AppGraph) : ViewModel() {
         load()
     }
 
-    fun load() {
-        state = LoadState.Loading
+    /**
+     * [quiet] keeps the rows on screen while it asks again, and keeps them if
+     * that fails: the refresh each time Live Music comes back into view. The
+     * server keeps the page 15 minutes, so asking often costs archive.org nothing.
+     */
+    fun load(quiet: Boolean = false) {
+        if (!quiet) state = LoadState.Loading
         viewModelScope.launch {
             state = try {
                 LoadState.Ready(graph.api.lmaHome())
             } catch (e: ApiException) {
-                LoadState.Failed(e)
+                if (quiet && state is LoadState.Ready) state else LoadState.Failed(e)
             }
         }
     }
@@ -147,7 +154,12 @@ private fun LmaFrontPage(focus: BrowseFocus) {
     val vm = graphViewModel(key = "$LIVE_MUSIC:home") { LmaHomeViewModel(it) }
     val api = LocalContext.current.graph.api
     val nav = LocalMusicNav.current
-    LoadStateContent(vm.state, onRetry = vm::load) { home ->
+    // Back from a band or a show, or into the section again: refresh in place.
+    LifecycleResumeEffect(vm) {
+        vm.load(quiet = true)
+        onPauseOrDispose { }
+    }
+    LoadStateContent(vm.state, onRetry = { vm.load() }) { home ->
         val rows = remember(home) { LiveMusic.homeRows(home) }
         if (home.featured.isEmpty() && rows.isEmpty()) {
             EmptyView("Nothing on the front page", "archive.org answered with no recordings. Search for a band instead.")
@@ -181,7 +193,8 @@ private fun LmaFrontPage(focus: BrowseFocus) {
                         items(row.uploads, key = { it.id }) { u ->
                             MusicCard(
                                 title = u.artist.ifBlank { u.id },
-                                subtitle = listOf(LiveMusic.uploadLine(u), row.note(u)).filter { it.isNotBlank() }.joinToString(" · "),
+                                subtitle = LiveMusic.uploadLine(u),
+                                detail = row.note(u),
                                 imageUrl = u.imageUrl.takeIf { it.isNotBlank() }?.let(api::absoluteUrl),
                                 width = CARD_WIDTH,
                                 onClick = {
@@ -204,7 +217,13 @@ private fun LmaFrontPage(focus: BrowseFocus) {
 private fun FrontRow(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Label(title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 24.dp))
-        LazyRow(contentPadding = PaddingValues(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), content = content)
+        // focusRestorer, as Home's rows have: coming back into a row lands on the card left there.
+        LazyRow(
+            modifier = Modifier.focusRestorer(),
+            contentPadding = PaddingValues(horizontal = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            content = content,
+        )
     }
 }
 

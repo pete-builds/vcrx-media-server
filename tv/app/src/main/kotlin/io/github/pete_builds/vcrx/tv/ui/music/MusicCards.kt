@@ -74,6 +74,8 @@ fun MusicCard(
     round: Boolean = false,
     badge: String? = null,
     focusModifier: Modifier = Modifier,
+    /** A second line under the subtitle, for a fact that must not be cut off by a long subtitle. */
+    detail: String? = null,
 ) {
     Column(if (width != null) modifier.width(width) else modifier.fillMaxWidth()) {
         FrameCard(onClick = onClick, modifier = Modifier.fillMaxWidth().then(focusModifier)) {
@@ -92,6 +94,7 @@ fun MusicCard(
             modifier = Modifier.padding(top = 8.dp),
         )
         if (!subtitle.isNullOrEmpty()) Label(subtitle, style = MaterialTheme.typography.labelSmall, color = Gray)
+        if (!detail.isNullOrEmpty()) Label(detail, style = MaterialTheme.typography.labelSmall, color = Gray)
     }
 }
 
