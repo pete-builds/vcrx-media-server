@@ -24,11 +24,12 @@ export async function lmaView({ params }) {
   });
   let results = null;
   if (!q) {
-    try {
-      results = await dashboard();
-    } catch (err) {
-      results = h("p", { class: "muted" }, `The front page did not load: ${err.message || "archive.org did not answer"}. Search for a band, or try again in a minute.`);
-    }
+    // The front page fills in behind the search box, so a slow archive.org
+    // never holds search up.
+    results = h("div", { class: "lma-home-slot" }, h("p", { class: "muted", role: "status" }, "Loading the front page"));
+    dashboard().then((home) => results.replaceChildren(...(home ? [home] : [])),
+      (err) => results.replaceChildren(h("p", { class: "muted" },
+        `The front page did not load: ${err.message || "archive.org did not answer"}. Search for a band, or try again in a minute.`)));
   }
   if (q) {
     const { artists } = await api(`/lma/artists?q=${enc(q)}`);

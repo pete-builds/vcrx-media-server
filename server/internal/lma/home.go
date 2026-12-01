@@ -29,6 +29,10 @@ const (
 	// homeTTL is how long the front page is kept: its rows change by the
 	// hour at most, and each build is five searches of archive.org.
 	homeTTL = 15 * time.Minute
+	// homeRetry is how long a page with a failed row, or a failure of every
+	// row, is kept: a struggling archive.org is asked again at most once a
+	// minute, not on every visit.
+	homeRetry = time.Minute
 	// homeRows is how many recordings each row of the front page holds.
 	homeRows = 20
 	// MaxFeatured bounds the featured list, which goes into one query.
@@ -74,7 +78,9 @@ type Home struct {
 type homeCache struct {
 	key  string
 	home Home
+	err  error
 	at   time.Time
+	ttl  time.Duration
 }
 
 type imageEntry struct {
@@ -98,14 +104,15 @@ func (c *Client) featured() []string {
 
 // Home builds the front page from c.Featured. A row whose search fails is
 // left empty, so one slow answer does not blank the page; only when every
-// search fails is it an error. A complete page is kept for homeTTL.
+// search fails is it an error. A complete page is kept for homeTTL; a page
+// with a failed row, or the error when every row failed, for homeRetry.
 func (c *Client) Home(ctx context.Context) (Home, error) {
 	ids := c.featured()
 	key := strings.Join(ids, " ")
 	c.mu.Lock()
-	if h := c.home; h != nil && h.key == key && c.Now().Sub(h.at) < homeTTL {
+	if h := c.home; h != nil && h.key == key && c.Now().Sub(h.at) < h.ttl {
 		c.mu.Unlock()
-		return h.home, nil
+		return h.home, h.err
 	}
 	c.mu.Unlock()
 
@@ -179,15 +186,22 @@ func (c *Client) Home(ctx context.Context) (Home, error) {
 			}
 		}
 	}
-	if failed == asked {
-		return Home{}, first
-	}
-	if failed == 0 {
+	keep := func(h Home, err error, ttl time.Duration) (Home, error) {
 		c.mu.Lock()
-		c.home = &homeCache{key: key, home: out, at: c.Now()}
+		c.home = &homeCache{key: key, home: h, err: err, at: c.Now(), ttl: ttl}
 		c.mu.Unlock()
+		return h, err
 	}
-	return out, nil
+	switch {
+	case errors.Is(ctx.Err(), context.Canceled):
+		// The visitor left: say nothing about archive.org, and keep nothing.
+		return Home{}, ctx.Err()
+	case failed == asked:
+		return keep(Home{}, first, homeRetry)
+	case failed > 0:
+		return keep(out, nil, homeRetry)
+	}
+	return keep(out, nil, homeTTL)
 }
 
 // uploads reads search documents as front-page recordings. The band is the

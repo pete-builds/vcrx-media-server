@@ -140,7 +140,8 @@ func TestHomeCachedAndPartial(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	c.Now = func() time.Time { return now }
 
-	// One row failing leaves it empty; the rest of the page still comes back, and is not kept.
+	// One row failing leaves it empty; the rest of the page still comes back,
+	// kept only for homeRetry, so a struggling archive.org is not asked again on every visit.
 	a.failSort.Store("week desc")
 	h, err := c.Home(context.Background())
 	if err != nil || len(h.Week) != 0 || len(h.Trending) != 0 || len(h.Recent) != 1 || len(h.Featured) != 2 {
@@ -148,8 +149,12 @@ func TestHomeCachedAndPartial(t *testing.T) {
 	}
 	a.failSort.Store("")
 	before := a.searches.Load()
+	if h, _ = c.Home(context.Background()); len(h.Week) != 0 || a.searches.Load() != before {
+		t.Fatalf("a partial page was not kept for homeRetry: week %+v, %d searches", h.Week, a.searches.Load()-before)
+	}
+	now = now.Add(homeRetry + time.Second)
 	if h, _ = c.Home(context.Background()); len(h.Week) != 1 || a.searches.Load() != before+5 {
-		t.Fatalf("a partial page was kept: week %+v, %d searches", h.Week, a.searches.Load()-before)
+		t.Fatalf("a partial page was kept past homeRetry: week %+v, %d searches", h.Week, a.searches.Load()-before)
 	}
 	// A complete page is kept for homeTTL, then built again.
 	before = a.searches.Load()
@@ -167,11 +172,34 @@ func TestHomeCachedAndPartial(t *testing.T) {
 	if h, _ := c.Home(context.Background()); a.searches.Load() != before+5 || len(h.Featured) != 1 || h.Featured[0].ID != "SecondBand" {
 		t.Fatalf("featured change not rebuilt: %+v", h.Featured)
 	}
-	// Every search failing is an error.
+	// Every search failing is an error, and the error too is kept for homeRetry.
 	a.failSort.Store("*")
 	c.Featured = []string{"FirstBand"}
 	if _, err := c.Home(context.Background()); !errors.Is(err, ErrUpstream) {
 		t.Fatalf("all failed = %v", err)
+	}
+	before = a.searches.Load()
+	if _, err := c.Home(context.Background()); !errors.Is(err, ErrUpstream) || a.searches.Load() != before {
+		t.Fatalf("the failure was not kept: %v, %d searches", err, a.searches.Load()-before)
+	}
+	a.failSort.Store("")
+	now = now.Add(homeRetry + time.Second)
+	if _, err := c.Home(context.Background()); err != nil || a.searches.Load() == before {
+		t.Fatalf("not tried again after homeRetry: %v", err)
+	}
+}
+
+// A visitor who leaves while the page is built gets nothing kept.
+func TestHomeCanceledIsNotKept(t *testing.T) {
+	a, c := newHomeArchive(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Home(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled = %v", err)
+	}
+	before := a.searches.Load()
+	if h, err := c.Home(context.Background()); err != nil || len(h.Featured) != 2 || a.searches.Load() != before+5 {
+		t.Fatalf("a canceled build was kept: %+v, %v", h, err)
 	}
 }
 

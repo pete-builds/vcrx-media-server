@@ -3360,7 +3360,8 @@ paths:
         and four rows of at most 20 recordings: the featured bands' newest uploads, their most played this week,
         their most played ever, and the most played across the whole archive this week. Built from archive.org
         searches and kept 15 minutes; a row whose search failed comes back empty, and 502 only when every search
-        failed. Accounts and household profiles only; 404 lma_off when live_music_archive is off.
+        failed. A page with a failed row, or the failure itself, is kept one minute, so archive.org is not asked again
+        on every visit. Accounts and household profiles only; 404 lma_off when live_music_archive is off.
       responses:
         "200":
           description: OK
