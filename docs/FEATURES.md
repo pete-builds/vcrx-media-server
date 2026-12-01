@@ -23,6 +23,7 @@ A file the TV cannot play directly is converted on the server, as for the web ap
 
 Open `http://<server>:3750/` in a browser. It is part of the server: no separate install, no build step, nothing loaded from the internet.
 
+- **The top bar** holds Home, the video and music libraries, IPTV and (for admins) Activity. Podcasts, the audiobook libraries and the Live Music Archive sit under **More** beside them, a menu that opens on its button and closes on a choice, Escape or a click elsewhere; with only one of the three on, it is a plain link instead. On a phone the tab bar's More sheet carries them as before. The Google TV app does the same in its rail: one More entry, lit while one of its places is open, that opens a short page of the three.
 - **Browse** Home (see below), each library with sort and filters, search, and details pages for movies, shows, seasons and episodes. Mark things watched or unwatched.
 - **Continue Watching** cards have a Remove button (on hover, always on touch screens, and reachable with Tab), and a details page with a resume position has Remove from Continue Watching. Either forgets your resume position without marking the title watched, and only for you (`DELETE /api/v1/items/{id}/progress`).
 - **Search as you type:** after two characters the search box lists up to eight matching titles with poster, year or episode, and kind. Arrow keys and Enter open one; Enter with none highlighted shows every result; Escape closes the list.
@@ -159,7 +160,7 @@ live_music_archive:
 
 archive.org's Live Music Archive, its collection of live recordings that bands allow to be shared, in the web app: search for a band, pick a year, see each night with its recordings (soundboard, audience, matrix, with archive.org's rating), open one and play it in the music bar, which keeps playing across pages, with next, previous and the queue. The server asks archive.org when someone looks and stores nothing; each track's MP3 copy streams through the server (`GET /api/v1/lma/shows/{id}/tracks/{n}/stream`), byte ranges passed on, so the player seeks and clients never contact archive.org. Nothing is offered for download: many bands allow their soundboards to be streamed only, and archive.org refuses their lossless files. Listening is not kept in Activity. Accounts and household profiles only; invited devices and linked friends' servers get none of it.
 
-The Google TV app has it too: Live Music in the rail searches for a band, a band's page has its years along the top and that year's nights below, and a recording's page plays the whole show or from any track on the TV's music player, with next, previous, seeking and the queue on Now Playing. The phone app comes next (plan step 4).
+The Google TV app has it too: Live Music (under More in the rail) searches for a band, a band's page has its years along the top and that year's nights below, and a recording's page plays the whole show or from any track on the TV's music player, with next, previous, seeking and the queue on Now Playing. The phone app comes next (plan step 4).
 
 ## IPTV (in progress, optional)
 

@@ -80,6 +80,13 @@ object AppIcons {
         rect(15f, 14f, 1.5f, 2f)
     }
 
+    /** More: three dots in a row. */
+    val More: ImageVector = icon("More") {
+        rect(3f, 10f, 4f, 4f)
+        rect(10f, 10f, 4f, 4f)
+        rect(17f, 10f, 4f, 4f)
+    }
+
     private fun icon(name: String, evenOdd: Boolean = false, block: PathBuilder.() -> Unit): ImageVector =
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
             .path(
