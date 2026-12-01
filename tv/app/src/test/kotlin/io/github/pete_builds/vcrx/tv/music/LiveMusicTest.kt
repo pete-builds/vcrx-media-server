@@ -1,6 +1,8 @@
 package io.github.pete_builds.vcrx.tv.music
 
 import io.github.pete_builds.vcrx.tv.net.LmaArtistYears
+import io.github.pete_builds.vcrx.tv.net.LmaHome
+import io.github.pete_builds.vcrx.tv.net.LmaUpload
 import io.github.pete_builds.vcrx.tv.net.LmaRecording
 import io.github.pete_builds.vcrx.tv.net.LmaShow
 import io.github.pete_builds.vcrx.tv.net.LmaTrack
@@ -137,5 +139,33 @@ class LiveMusicTest {
         assertNull(LiveMusic.rating(LmaRecording("b")))
         assertEquals("1 recording", LiveMusic.recordingCount(1))
         assertEquals("1,204 recordings", LiveMusic.recordingCount(1204))
+    }
+
+    @Test
+    fun frontPageRowsInOrderEmptyOnesLeftOut() {
+        val u = LmaUpload("x1", artist = "The Example Band", date = "1977-05-08", venue = "Harbor Hall", added = "2026-12-01", plays = 1_463_686, playsWeek = 3556)
+        val rows = LiveMusic.homeRows(LmaHome(recent = listOf(u), allTime = listOf(u), trending = listOf(u)))
+        assertEquals(listOf("recent", "all_time", "trending"), rows.map { it.id })
+        assertEquals(listOf("New uploads", "Most played of all time", "Other bands trending this week"), rows.map { it.title })
+        assertEquals(listOf("Added Dec 1, 2026", "1.5M plays", "3,556 this week"), rows.map { it.note(u) })
+        assertEquals("1977-05-08 · Harbor Hall", LiveMusic.uploadLine(u))
+        assertEquals(emptyList<LiveMusic.HomeRow>(), LiveMusic.homeRows(LmaHome()))
+    }
+
+    @Test
+    fun shortDates() {
+        assertEquals("Dec 1, 2026", LiveMusic.shortDate("2026-12-01"))
+        assertEquals("May 8, 1977", LiveMusic.shortDate("1977-05-08"))
+        assertEquals("", LiveMusic.shortDate(""))
+        assertEquals("1977", LiveMusic.shortDate("1977"))
+    }
+
+    @Test
+    fun playCounts() {
+        assertEquals("0", LiveMusic.plays(0))
+        assertEquals("9,999", LiveMusic.plays(9_999))
+        assertEquals("36K", LiveMusic.plays(35_600))
+        assertEquals("1.0M", LiveMusic.plays(1_000_000))
+        assertEquals("0", LiveMusic.plays(-3))
     }
 }

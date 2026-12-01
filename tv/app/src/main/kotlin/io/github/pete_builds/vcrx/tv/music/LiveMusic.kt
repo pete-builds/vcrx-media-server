@@ -1,8 +1,10 @@
 package io.github.pete_builds.vcrx.tv.music
 
 import io.github.pete_builds.vcrx.tv.net.LmaArtistYears
+import io.github.pete_builds.vcrx.tv.net.LmaHome
 import io.github.pete_builds.vcrx.tv.net.LmaRecording
 import io.github.pete_builds.vcrx.tv.net.LmaShow
+import io.github.pete_builds.vcrx.tv.net.LmaUpload
 import io.github.pete_builds.vcrx.tv.net.MusicStream
 import io.github.pete_builds.vcrx.tv.net.MusicTrack
 
@@ -90,6 +92,33 @@ object LiveMusic {
     /** "4.5 ★", or nothing for an unrated recording. */
     fun rating(r: LmaRecording): String? =
         if (r.rating > 0) String.format(java.util.Locale.ROOT, "%.1f ★", r.rating) else null
+
+    /** A row of the front page: its id (for focus memory), its title, and what each card says under the band. */
+    data class HomeRow(val id: String, val title: String, val uploads: List<LmaUpload>, val note: (LmaUpload) -> String)
+
+    /** The front page's rows of recordings in order, as the web shows them; empty rows left out. */
+    fun homeRows(h: LmaHome): List<HomeRow> = listOf(
+        HomeRow("recent", "New uploads", h.recent) { "Added ${shortDate(it.added)}" },
+        HomeRow("popular_week", "Popular this week", h.popularWeek) { "${plays(it.playsWeek)} this week" },
+        HomeRow("all_time", "Most played of all time", h.allTime) { "${plays(it.plays)} plays" },
+        HomeRow("trending", "Other bands trending this week", h.trending) { "${plays(it.playsWeek)} this week" },
+    ).filter { it.uploads.isNotEmpty() }
+
+    /** "1.4M", "36K", "1,204": a play count that fits under a card. */
+    fun plays(n: Int): String = when {
+        n >= 1_000_000 -> String.format(java.util.Locale.ROOT, "%.1fM", n / 1_000_000.0)
+        n >= 10_000 -> "${(n + 500) / 1000}K"
+        else -> String.format(java.util.Locale.US, "%,d", n.coerceAtLeast(0))
+    }
+
+    /** "Dec 1, 2026" for "2026-12-01", as the web says it; anything else as it came. */
+    fun shortDate(ymd: String): String {
+        val d = runCatching { java.time.LocalDate.parse(ymd) }.getOrNull() ?: return ymd
+        return d.format(java.time.format.DateTimeFormatter.ofPattern("MMM d, yyyy", java.util.Locale.US))
+    }
+
+    /** A recording's line under its band: "1977-05-08 · Harbor Hall". */
+    fun uploadLine(u: LmaUpload): String = night(u.date, u.venue)
 
     /** "1 recording", "1,204 recordings". */
     fun recordingCount(n: Int): String =

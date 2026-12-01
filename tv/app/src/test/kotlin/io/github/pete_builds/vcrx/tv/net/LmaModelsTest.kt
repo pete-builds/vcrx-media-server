@@ -43,4 +43,20 @@ class LmaModelsTest {
         assertEquals("/api/v1/lma/shows/x1/tracks/1/stream", show.tracks[0].streamUrl)
         assertEquals("", show.tracks[1].streamUrl)
     }
+
+    @Test
+    fun frontPage() {
+        val body = """
+            {"featured":[{"id":"ExampleBand","name":"The Example Band","shows":12,"image_url":"/api/v1/lma/img/ExampleBand"}],
+             "recent":[{"id":"x1","artist":"The Example Band","artist_id":"ExampleBand","date":"1977-05-08","venue":"Harbor Hall",
+               "location":"Port Town","added":"2026-12-01","plays":3,"plays_week":3,"image_url":"/api/v1/lma/img/x1"}],
+             "popular_week":[],"all_time":[],"trending":[{"id":"y1"}],"something_newer":true}
+        """.trimIndent()
+        val h = json.decodeFromString(LmaHome.serializer(), body)
+        assertEquals("/api/v1/lma/img/ExampleBand", h.featured.single().imageUrl)
+        assertEquals(3, h.recent.single().playsWeek)
+        assertEquals("2026-12-01", h.recent.single().added)
+        assertTrue(h.popularWeek.isEmpty())
+        assertEquals("", h.trending.single().imageUrl)
+    }
 }

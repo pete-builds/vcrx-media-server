@@ -25,3 +25,6 @@ suspend fun ServerApi.lmaShows(artistId: String, year: Int): List<LmaRecording> 
 
 suspend fun ServerApi.lmaShow(showId: String): LmaShow =
     send(lmaGet("shows", showId), LmaShow.serializer())
+
+/** The front page: featured bands, their new, popular and all-time recordings, and other bands trending. */
+suspend fun ServerApi.lmaHome(): LmaHome = send(lmaGet("home"), LmaHome.serializer())
