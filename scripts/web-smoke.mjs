@@ -1439,7 +1439,7 @@ async function liveMusicArchive(s, evaluate, ids, ex) {
       cardImg: document.querySelector(".lma-home .lma-card img")?.getAttribute("src") || "" };`);
   if (home.band !== "The Harbor Band" || home.bandHref !== "#/lma/artist/HarborBand" || home.bandImg !== 1)
     fail("lma", `the front page's featured band: ${JSON.stringify(home)}`);
-  if (home.rows.join("|") !== "Featured bands|New uploads|Popular this week|Most played of all time|Trending across the archive")
+  if (home.rows.join("|") !== "Featured bands|New uploads|Popular this week|Most played of all time|Other bands trending this week")
     fail("lma", `the front page's rows: ${JSON.stringify(home.rows)}`);
   if (!home.cardHref.startsWith("#/lma/show/harbor1999-07-04.") || !home.cardImg.startsWith("/api/v1/lma/img/harbor1999-07-04."))
     fail("lma", `a front page card: ${JSON.stringify(home)}`);

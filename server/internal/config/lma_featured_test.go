@@ -36,26 +36,13 @@ func TestLiveMusicFeatured(t *testing.T) {
 			t.Errorf("featured %q accepted", bad)
 		}
 	}
-	write("live_music_archive:\n  featured: [" + strings.Repeat("Band,", lmaMaxFeatured) + "Band]\n")
+	write("live_music_archive:\n  featured: [" + strings.Repeat("Band,", lma.MaxFeatured) + "Band]\n")
 	if _, err := Load(); err == nil {
-		t.Errorf("%d featured bands accepted", lmaMaxFeatured+1)
+		t.Errorf("%d featured bands accepted", lma.MaxFeatured+1)
 	}
 	write("")
 	t.Setenv("VCRX_LIVE_MUSIC_ARCHIVE_FEATURED", "Lotus,Twiddle")
 	if c, err = Load(); err != nil || strings.Join(c.LiveMusicArchive.Featured, ",") != "Lotus,Twiddle" {
 		t.Fatalf("env: %v %q", err, c.LiveMusicArchive.Featured)
-	}
-}
-
-// The config's checks are the lma package's own, so a list config accepts
-// is never quietly cut down by the client, and the built-in list passes them.
-func TestLiveMusicFeaturedMatchesLMA(t *testing.T) {
-	if lmaMaxFeatured != lma.MaxFeatured {
-		t.Fatalf("config allows %d featured bands, lma %d", lmaMaxFeatured, lma.MaxFeatured)
-	}
-	for _, id := range append([]string{"Grateful Dead", "a/b", "-x", "OK.band_1"}, lma.DefaultFeatured...) {
-		if lmaCollection.MatchString(id) != lma.ValidID(id) {
-			t.Errorf("%q: config %v, lma %v", id, lmaCollection.MatchString(id), lma.ValidID(id))
-		}
 	}
 }

@@ -179,8 +179,12 @@ func devArchive(mux *http.ServeMux, dir string) {
 		// The front page (lma.Home): the featured band, its recordings in every row, and the same in the whole archive's.
 		case strings.Contains(q, "mediatype:collection") && strings.Contains(q, "identifier:("+band+")"):
 			docs = append(docs, map[string]any{"identifier": band, "title": "The Harbor Band", "item_count": len(shows)})
-		case strings.Contains(q, "collection:("+band+") AND mediatype:etree"), q == "collection:etree AND mediatype:etree":
+		case strings.Contains(q, "collection:("+band+") AND mediatype:etree"):
 			docs = append(docs, recording("harbor1999-07-04.sbd"), recording("harbor1999-07-04.aud"))
+		case strings.HasPrefix(q, "collection:etree AND mediatype:etree AND NOT collection:("+band+")"):
+			// The rest of the archive: another invented band.
+			docs = append(docs, map[string]any{"identifier": "pierquartet2001-05-05", "creator": "The Pier Quartet",
+				"date": "2001-05-05T00:00:00Z", "collection": []string{"etree", "PierQuartet"}, "week": 12, "downloads": 300})
 		case strings.Contains(q, "mediatype:collection"):
 			if strings.Contains(q, "harbor") {
 				docs = append(docs, map[string]any{"identifier": band, "title": "The Harbor Band", "item_count": len(shows)})
@@ -198,7 +202,7 @@ func devArchive(mux *http.ServeMux, dir string) {
 	})
 	// Thumbnails: one 1x1 PNG for the band and each recording, as archive.org's /services/img answers.
 	mux.HandleFunc("GET /services/img/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if id := r.PathValue("id"); id != band && shows[id] == "" {
+		if id := r.PathValue("id"); id != band && shows[id] == "" && id != "pierquartet2001-05-05" {
 			http.NotFound(w, r)
 			return
 		}

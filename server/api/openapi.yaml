@@ -3358,7 +3358,8 @@ paths:
       summary: >-
         The Live Music front page: the featured bands (live_music_archive.featured, or the built-in jam band list)
         and four rows of at most 20 recordings: the featured bands' newest uploads, their most played this week,
-        their most played ever, and the most played across the whole archive this week. Built from archive.org
+        their most played ever, and the rest of the archive's most played this week (the featured bands left out).
+        At most 3 recordings of one band in a row. Built from archive.org
         searches and kept 15 minutes; a row whose search failed comes back empty, and 502 only when every search
         failed. A page with a failed row, or the failure itself, is kept one minute, so archive.org is not asked again
         on every visit. Accounts and household profiles only; 404 lma_off when live_music_archive is off.

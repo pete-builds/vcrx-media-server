@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -58,21 +59,29 @@ func newHomeArchive(t *testing.T) (*homeArchive, *Client) {
 				}
 			case sortBy == "publicdate desc":
 				docs = []map[string]any{{"identifier": "fb2026-11-30.aud", "creator": "First Band", "date": "2026-11-30T00:00:00Z",
-					"venue": "Pier Hall", "coverage": "Port Town", "collection": []string{"etree", "FirstBand"},
+					"venue": "Pier Hall", "coverage": "Port Town", "collection": []string{"stream_only", "OtherColl", "etree", "FirstBand"},
 					"publicdate": "2026-12-01T03:02:57Z", "downloads": 3, "week": 3}}
-			case sortBy == "week desc" && strings.Contains(q, "collection:("):
+			case sortBy == "week desc" && strings.HasPrefix(q, "collection:("):
 				docs = []map[string]any{{"identifier": "sb2026-10-23", "creator": "Second Band", "date": "2026-10-23",
 					"collection": []string{"stream_only", "etree", "SecondBand"}, "downloads": 3556, "week": 3556}}
 			case sortBy == "week desc":
 				docs = []map[string]any{
-					{"identifier": "ob2026-11-01", "creator": "Other Band", "collection": []string{"etree", "OtherBand"}, "week": 900},
+					{"identifier": "ob2026-11-01", "creator": "Other Band", "collection": []string{"stream_only", "etree", "OtherBand"}, "week": 900},
 					{"identifier": "bad id!", "creator": "Bad"},
 				}
 			case sortBy == "downloads desc":
+				// Five of one band: the row keeps three (perBand).
 				docs = []map[string]any{{"identifier": "fb1977-05-08.sbd", "creator": "First Band", "date": "1977-05-08T00:00:00Z",
 					"collection": "FirstBand", "downloads": 1463686, "week": "120"}}
+				for i := 2; i <= 5; i++ {
+					docs = append(docs, map[string]any{"identifier": fmt.Sprintf("fb1977-05-0%d.sbd", i), "creator": "First Band",
+						"collection": "FirstBand", "downloads": 1000 - i})
+				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"response": map[string]any{"numFound": len(docs), "docs": docs}})
+		case r.URL.Path == "/images/notfound.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write([]byte("archive-org-not-found-picture"))
 		case strings.HasPrefix(r.URL.Path, "/services/img/"):
 			a.images.Add(1)
 			switch strings.TrimPrefix(r.URL.Path, "/services/img/") {
@@ -80,6 +89,9 @@ func newHomeArchive(t *testing.T) (*homeArchive, *Client) {
 				http.NotFound(w, r)
 			case "moved":
 				http.Redirect(w, r, "/services/img/FirstBand", http.StatusFound)
+			case "gone":
+				// What archive.org does for an id it has no picture for.
+				http.Redirect(w, r, "/images/notfound.png", http.StatusFound)
 			default:
 				w.Header().Set("Content-Type", a.imageHdr.Load().(string))
 				_, _ = w.Write([]byte(strings.Repeat("x", int(a.imageLen.Load()))))
@@ -113,7 +125,7 @@ func TestHomeRows(t *testing.T) {
 	if len(h.Week) != 1 || h.Week[0].ArtistID != "SecondBand" || h.Week[0].PlaysWeek != 3556 {
 		t.Fatalf("week = %+v", h.Week)
 	}
-	if len(h.AllTime) != 1 || h.AllTime[0].ArtistID != "FirstBand" || h.AllTime[0].Plays != 1463686 || h.AllTime[0].PlaysWeek != 120 {
+	if len(h.AllTime) != perBand || h.AllTime[0].ArtistID != "FirstBand" || h.AllTime[0].Plays != 1463686 || h.AllTime[0].PlaysWeek != 120 {
 		t.Fatalf("all time = %+v", h.AllTime)
 	}
 	// Trending is the whole archive: a band that is not featured is named by its own collection.
@@ -125,13 +137,24 @@ func TestHomeRows(t *testing.T) {
 	if len(a.queries) != 5 {
 		t.Fatalf("%d searches, want 5: %q", len(a.queries), a.queries)
 	}
+	trending := 0
 	for _, q := range a.queries {
-		if strings.Contains(q, "collection:(") && !strings.Contains(q, "collection:(FirstBand OR SecondBand OR MissingBand) AND mediatype:etree") {
+		if strings.HasPrefix(q, "collection:(") && !strings.HasPrefix(q, "collection:(FirstBand OR SecondBand OR MissingBand) AND mediatype:etree |") {
 			t.Errorf("featured rows asked %q", q)
+		}
+		// The whole archive's row leaves the featured bands out.
+		if strings.HasPrefix(q, "collection:etree AND mediatype:etree") {
+			trending++
+			if q != "collection:etree AND mediatype:etree AND NOT collection:(FirstBand OR SecondBand OR MissingBand) | week desc" {
+				t.Errorf("trending asked %q", q)
+			}
 		}
 		if strings.Contains(q, "bad id") || strings.Contains(q, " OR OR") || strings.Contains(q, "firstband") {
 			t.Errorf("an invalid, duplicate or operator id reached archive.org: %q", q)
 		}
+	}
+	if trending != 1 {
+		t.Errorf("trending asked %d times", trending)
 	}
 }
 
@@ -252,6 +275,10 @@ func TestImage(t *testing.T) {
 	if _, _, err := c.Image(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing = %v", err)
 	}
+	// archive.org's own "not found" picture is a not found, not a thumbnail to keep.
+	if body, _, err := c.Image(ctx, "gone"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("archive.org's not-found picture = %q, %v", body, err)
+	}
 	for _, id := range []string{"bad id!", "../etc", ""} {
 		if _, _, err := c.Image(ctx, id); !errors.Is(err, ErrNotFound) {
 			t.Errorf("%q = %v, want ErrNotFound", id, err)
@@ -332,5 +359,60 @@ func TestHomeFailedBuildKeepsAFreshCompletePage(t *testing.T) {
 	now = now.Add(homeTTL + time.Second)
 	if h, _ := c.keepHome(k, Home{Featured: []Artist{{ID: "FirstBand"}}}, nil, homeRetry); len(h.Recent) != 0 {
 		t.Fatalf("an expired page outranked a new build: %+v", h)
+	}
+}
+
+// A row keeps at most perBand recordings of one band, in order, up to homeRows.
+func TestFewPerBand(t *testing.T) {
+	var in []Upload
+	for i := 0; i < 5; i++ {
+		in = append(in, Upload{ID: fmt.Sprintf("wsp%d", i), ArtistID: "WidespreadPanic"})
+	}
+	in = append(in, Upload{ID: "gd", ArtistID: "GratefulDead"}, Upload{ID: "x1", Artist: "No Collection"},
+		Upload{ID: "x2", Artist: "No Collection"}, Upload{ID: "y", Artist: "Another"})
+	got := fewPerBand(in, 3, 20)
+	var ids []string
+	for _, u := range got {
+		ids = append(ids, u.ID)
+	}
+	if strings.Join(ids, ",") != "wsp0,wsp1,wsp2,gd,x1,x2,y" {
+		t.Fatalf("few per band = %v", ids)
+	}
+	if got := fewPerBand(in, 3, 2); len(got) != 2 {
+		t.Fatalf("max not kept: %d", len(got))
+	}
+	if got := fewPerBand(nil, 3, 20); got == nil {
+		t.Fatal("an empty row must be [] in JSON, not null")
+	}
+}
+
+// countingBody is an endless image whose reads are counted.
+type countingBody struct{ read atomic.Int64 }
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	b.read.Add(int64(len(p)))
+	return len(p), nil
+}
+func (b *countingBody) Close() error { return nil }
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// An image that never ends is read only to just past maxImage, then refused.
+func TestImageStopsReadingAtTheLimit(t *testing.T) {
+	_, c := newHomeArchive(t)
+	body := &countingBody{}
+	c.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/jpeg"}}, Body: body, Request: r}, nil
+	})}
+	if _, _, err := c.Image(context.Background(), "Endless"); !errors.Is(err, ErrUpstream) {
+		t.Fatalf("endless image = %v", err)
+	}
+	if n := body.read.Load(); n > maxImage+64<<10 {
+		t.Fatalf("read %d bytes of an endless image; the limit is %d", n, maxImage)
 	}
 }

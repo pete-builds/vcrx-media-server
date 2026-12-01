@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,17 +19,9 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/pete-builds/vcrx-media-server/server/internal/arr"
+	"github.com/pete-builds/vcrx-media-server/server/internal/lma"
 	"github.com/pete-builds/vcrx-media-server/server/internal/markers"
 	"github.com/pete-builds/vcrx-media-server/server/internal/overlay"
-)
-
-// lmaCollection is an archive.org collection name, as lma.ValidID checks it;
-// lmaQueryWords are archive.org search's operators, which a collection name
-// that goes into a query must not be. lmaMaxFeatured is lma.MaxFeatured.
-var (
-	lmaCollection  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
-	lmaQueryWords  = map[string]bool{"AND": true, "OR": true, "NOT": true, "TO": true}
-	lmaMaxFeatured = 60
 )
 
 // LibrarySpec is a library declared in vcrx.yaml. Libraries are matched by name and
@@ -543,11 +534,11 @@ func (c *Config) validate() error {
 			errs = append(errs, fmt.Errorf("live_music_archive.allow_hosts %q must be a host or host:port", h))
 		}
 	}
-	if n := len(c.LiveMusicArchive.Featured); n > lmaMaxFeatured {
-		errs = append(errs, fmt.Errorf("live_music_archive.featured names %d bands; at most %d", n, lmaMaxFeatured))
+	if n := len(c.LiveMusicArchive.Featured); n > lma.MaxFeatured {
+		errs = append(errs, fmt.Errorf("live_music_archive.featured names %d bands; at most %d", n, lma.MaxFeatured))
 	}
 	for _, id := range c.LiveMusicArchive.Featured {
-		if !lmaCollection.MatchString(id) || lmaQueryWords[strings.ToUpper(id)] {
+		if !lma.ValidID(id) || lma.QueryWord(id) {
 			errs = append(errs, fmt.Errorf("live_music_archive.featured %q is not an archive.org collection name (as in archive.org/details/GratefulDead)", id))
 		}
 	}

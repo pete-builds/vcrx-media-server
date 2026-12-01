@@ -223,6 +223,11 @@ func TestLMAHome(t *testing.T) {
 	if home.Trending == nil || !strings.Contains(string(r.body), `"trending":[]`) {
 		t.Errorf("trending = %s", r.body)
 	}
+	// With no featured bands, the band row is [] too.
+	f.srv.LMA.Featured = nil
+	if r := f.do("GET", "/api/v1/lma/home", f.friendTok, nil); r.code != 200 || !strings.Contains(string(r.body), `"featured":[]`) {
+		t.Errorf("no featured bands: %d %s", r.code, r.body)
+	}
 }
 
 func TestLMAImage(t *testing.T) {

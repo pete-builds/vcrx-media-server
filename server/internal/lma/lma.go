@@ -3,8 +3,10 @@
 // search and metadata APIs. Nothing is stored: VCRX looks shows up when asked
 // and passes each track's audio through to the player, byte ranges and all.
 //
-// Only items in the etree collection are ever read, so the server cannot be
-// used to fetch anything else from archive.org. Only each track's MP3 copy is
+// Only items in the etree collection are ever read or streamed, so the server
+// cannot be used to read anything else from archive.org; the one exception is
+// thumbnails (Image), which archive.org's image service gives for any plain
+// identifier and which are passed on only as images. Only each track's MP3 copy is
 // played, the file archive.org's own player streams: many bands allow their
 // soundboard recordings to be streamed but not downloaded (archive.org marks
 // those items stream_only and refuses their lossless originals), and VCRX

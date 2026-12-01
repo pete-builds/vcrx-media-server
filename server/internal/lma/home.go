@@ -33,18 +33,26 @@ const (
 	// row, is kept: a struggling archive.org is asked again at most once a
 	// minute, not on every visit.
 	homeRetry = time.Minute
-	// homeRows is how many recordings each row of the front page holds.
-	homeRows = 20
+	// homeRows is how many recordings each row of the front page holds, and
+	// perBand how many of them one band may take; a row is built from the
+	// first fetchRows answers, so one band's busy week does not fill it.
+	homeRows  = 20
+	perBand   = 3
+	fetchRows = 100
 	// MaxFeatured bounds the featured list, which goes into one query.
 	MaxFeatured = 60
-	// maxImage is the largest thumbnail passed on; archive.org's are a few KB.
-	maxImage = 2 << 20
+	// maxImage is the largest thumbnail passed on; archive.org's are 10 to 30
+	// KB, so the cache's worst case is imageCacheSize x 512 KB.
+	maxImage = 512 << 10
 	imageTTL = 24 * time.Hour
 )
 
-// queryWords are archive.org search's operators: a collection name that goes
-// into a query must not be one.
+// queryWords are archive.org search's operators.
 var queryWords = map[string]bool{"AND": true, "OR": true, "NOT": true, "TO": true}
+
+// QueryWord says whether id is one of archive.org search's operators, which a
+// collection name that goes into a query must not be.
+func QueryWord(id string) bool { return queryWords[strings.ToUpper(id)] }
 
 // imageCacheSize is how many thumbnails the client keeps (a var so tests can shrink it).
 var imageCacheSize = 512
@@ -66,7 +74,8 @@ type Upload struct {
 
 // Home is the Live Music Archive's front page: the featured bands, then rows
 // of their recordings (newest uploads, the week's most played, the most played
-// ever), then what is most played across the whole archive this week.
+// ever), then what the rest of the archive plays most this week. A row holds
+// at most perBand recordings of one band.
 type Home struct {
 	Featured []Artist `json:"featured"`
 	Recent   []Upload `json:"recent"`
@@ -94,7 +103,7 @@ func (c *Client) featured() []string {
 	out := []string{}
 	seen := map[string]bool{}
 	for _, id := range c.Featured {
-		if ValidID(id) && !queryWords[strings.ToUpper(id)] && !seen[strings.ToLower(id)] && len(out) < MaxFeatured {
+		if ValidID(id) && !QueryWord(id) && !seen[strings.ToLower(id)] && len(out) < MaxFeatured {
 			seen[strings.ToLower(id)] = true
 			out = append(out, id)
 		}
@@ -123,7 +132,13 @@ func (c *Client) Home(ctx context.Context) (Home, error) {
 		query string
 		sort  string
 	}
-	jobs := []job{{&out.Trending, "collection:etree AND mediatype:etree", "week desc"}}
+	// Trending is the rest of the archive: the featured bands are left out,
+	// so it is where neighbouring bands turn up.
+	trending := "collection:etree AND mediatype:etree"
+	if len(ids) > 0 {
+		trending += " AND NOT collection:(" + strings.Join(ids, " OR ") + ")"
+	}
+	jobs := []job{{&out.Trending, trending, "week desc"}}
 	if len(ids) > 0 {
 		in := "collection:(" + strings.Join(ids, " OR ") + ") AND mediatype:etree"
 		jobs = append(jobs, job{&out.Recent, in, "publicdate desc"}, job{&out.Week, in, "week desc"}, job{&out.AllTime, in, "downloads desc"})
@@ -139,12 +154,12 @@ func (c *Client) Home(ctx context.Context) (Home, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			docs, _, err := c.search(ctx, j.query, fields, j.sort, homeRows)
+			docs, _, err := c.search(ctx, j.query, fields, j.sort, fetchRows)
 			if err != nil {
 				errs[i] = err
 				return
 			}
-			*j.into = uploads(docs, featured)
+			*j.into = fewPerBand(uploads(docs, featured), perBand, homeRows)
 		}()
 	}
 	if len(ids) > 0 {
@@ -213,6 +228,27 @@ func (c *Client) keepHome(key string, h Home, err error, ttl time.Duration) (Hom
 	return h, err
 }
 
+// fewPerBand keeps at most per recordings of each band, in order, up to max.
+func fewPerBand(in []Upload, per, max int) []Upload {
+	out := []Upload{}
+	seen := map[string]int{}
+	for _, u := range in {
+		band := strings.ToLower(u.ArtistID)
+		if band == "" {
+			band = "\x00" + strings.ToLower(u.Artist)
+		}
+		if seen[band] >= per {
+			continue
+		}
+		seen[band]++
+		out = append(out, u)
+		if len(out) == max {
+			break
+		}
+	}
+	return out
+}
+
 // uploads reads search documents as front-page recordings. The band is the
 // item's first featured collection, else its first that is not etree's own.
 func uploads(docs []searchDoc, featured map[string]bool) []Upload {
@@ -276,7 +312,9 @@ func (c *Client) Image(ctx context.Context, id string) ([]byte, string, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
-	case resp.StatusCode == http.StatusNotFound:
+	// archive.org answers an id it has no picture for with a redirect to its
+	// own "not found" image; that is a not found here, so clients draw their own.
+	case resp.StatusCode == http.StatusNotFound || strings.HasSuffix(resp.Request.URL.Path, "/images/notfound.png"):
 		return nil, "", ErrNotFound
 	case resp.StatusCode != http.StatusOK:
 		return nil, "", fmt.Errorf("%w: %s answered %d for an image", ErrUpstream, c.Base, resp.StatusCode)

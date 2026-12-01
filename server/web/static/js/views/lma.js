@@ -52,7 +52,7 @@ const ROWS = [
   ["recent", "New uploads", (u) => `Added ${shortDate(u.added)}`],
   ["popular_week", "Popular this week", (u) => `${count(u.plays_week)} this week`],
   ["all_time", "Most played of all time", (u) => `${count(u.plays)} plays`],
-  ["trending", "Trending across the archive", (u) => `${count(u.plays_week)} this week`],
+  ["trending", "Other bands trending this week", (u) => `${count(u.plays_week)} this week`],
 ];
 
 const count = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}K` : (n || 0).toLocaleString());
@@ -64,7 +64,7 @@ function shortDate(ymd) {
 
 // dashboard is the front page under the search: the featured bands, then
 // their new uploads, the week's and all time's most played, and what the
-// whole archive is playing this week. Rows that came back empty are left out.
+// rest of the archive is playing this week. Rows that came back empty are left out.
 async function dashboard() {
   const home = await api("/lma/home");
   const row = (title, cards) => h("section", { class: "row lma-row-strip", "aria-label": title },
