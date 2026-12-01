@@ -407,7 +407,8 @@ func TestImageStopsReadingAtTheLimit(t *testing.T) {
 	_, c := newHomeArchive(t)
 	body := &countingBody{}
 	c.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/jpeg"}}, Body: body, Request: r}, nil
+		// No Request on the answer, as a custom transport may leave it: no panic.
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/jpeg"}}, Body: body}, nil
 	})}
 	if _, _, err := c.Image(context.Background(), "Endless"); !errors.Is(err, ErrUpstream) {
 		t.Fatalf("endless image = %v", err)

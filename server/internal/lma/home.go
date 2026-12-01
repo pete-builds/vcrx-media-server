@@ -314,7 +314,8 @@ func (c *Client) Image(ctx context.Context, id string) ([]byte, string, error) {
 	switch {
 	// archive.org answers an id it has no picture for with a redirect to its
 	// own "not found" image; that is a not found here, so clients draw their own.
-	case resp.StatusCode == http.StatusNotFound || strings.HasSuffix(resp.Request.URL.Path, "/images/notfound.png"):
+	case resp.StatusCode == http.StatusNotFound ||
+		(resp.Request != nil && resp.Request.URL != nil && strings.HasSuffix(resp.Request.URL.Path, "/images/notfound.png")):
 		return nil, "", ErrNotFound
 	case resp.StatusCode != http.StatusOK:
 		return nil, "", fmt.Errorf("%w: %s answered %d for an image", ErrUpstream, c.Base, resp.StatusCode)
