@@ -3,6 +3,7 @@ package io.github.pete_builds.vcrx.mobile.music
 import io.github.pete_builds.vcrx.mobile.net.PodcastCategories
 import io.github.pete_builds.vcrx.mobile.net.PodcastCategory
 import io.github.pete_builds.vcrx.mobile.net.PodcastChartShow
+import io.github.pete_builds.vcrx.mobile.net.PodcastSearchResult
 import io.github.pete_builds.vcrx.mobile.net.User
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -62,5 +63,61 @@ class PodcastChartsTest {
         assertEquals("H", PodcastCharts.initial("  harbor"))
         assertEquals("3", PodcastCharts.initial("\"3 Bells\""))
         assertEquals("?", PodcastCharts.initial(""))
+    }
+
+    @Test
+    fun aSaveBeatsALoadThatStartedBeforeIt() {
+        val unchosen = PodcastCategories(all, emptyList(), chosen = false)
+        val saved = PodcastCategories(all, listOf(1303), chosen = true)
+        var state = PodcastCharts.CategoryState()
+        val firstLoad = state.revision
+        state = state.startLoad()
+        // The person saves while the first load is still out...
+        state = state.saved(saved)
+        // ...and the first load answers late with the old, unchosen picks.
+        state = state.loaded(firstLoad, unchosen)
+        assertEquals(saved, state.value)
+        assertFalse("the picker must not come back", PodcastCharts.shouldAsk(state.value))
+        state = state.loadFailed(firstLoad, "late failure")
+        assertNull(state.failed)
+        // A load that starts after the save does apply.
+        val next = state.revision
+        state = state.startLoad().loaded(next, saved.copy(picked = listOf(1489)))
+        assertEquals(listOf(1489), state.value?.picked)
+    }
+
+    @Test
+    fun aFailedLoadOffersTryAgainAndAnotherLoadClearsIt() {
+        var state = PodcastCharts.CategoryState()
+        val started = state.revision
+        state = state.startLoad().loadFailed(started, "The server did not answer.")
+        assertEquals("The server did not answer.", state.failed)
+        assertFalse(state.loading)
+        state = state.startLoad()
+        assertNull(state.failed)
+        assertTrue(state.loading)
+        state = state.loaded(started, PodcastCategories(all, emptyList(), chosen = false))
+        assertTrue(PodcastCharts.shouldAsk(state.value))
+    }
+
+    @Test
+    fun eachFeedOnceKeepsTheFirstAndDropsBlanks() {
+        val results = listOf(
+            PodcastSearchResult("Tide Tables", feedUrl = "https://feeds.example.com/tide.xml"),
+            PodcastSearchResult("Tide Tables again", feedUrl = "https://feeds.example.com/tide.xml"),
+            PodcastSearchResult("No feed", feedUrl = ""),
+            PodcastSearchResult("Salty", feedUrl = "https://feeds.example.com/salty.xml"),
+        )
+        assertEquals(listOf("Tide Tables", "Salty"), PodcastCharts.eachFeedOnce(results) { it.feedUrl }.map { it.title })
+        val shows = listOf(PodcastChartShow(title = "A", feedUrl = "f"), PodcastChartShow(title = "B", feedUrl = "f"))
+        assertEquals(listOf("A"), PodcastCharts.eachFeedOnce(shows) { it.feedUrl }.map { it.title })
+    }
+
+    @Test
+    fun subscribeStartsOncePerFeed() {
+        assertTrue(PodcastCharts.canStartSubscribe("f", emptySet(), emptySet()))
+        assertFalse("already running", PodcastCharts.canStartSubscribe("f", setOf("f"), emptySet()))
+        assertFalse("already subscribed", PodcastCharts.canStartSubscribe("f", emptySet(), setOf("f")))
+        assertFalse(PodcastCharts.canStartSubscribe("", emptySet(), emptySet()))
     }
 }

@@ -88,11 +88,23 @@ type ChartShow struct {
 	PodcastID  int64  `json:"podcast_id,omitempty"`
 }
 
+// chartEntry is what is kept of a genre's chart: the last good chart, or
+// while there has never been one, why the last fetch failed. It is fresh
+// until at+ttl; then the next request fetches again.
 type chartEntry struct {
 	shows []ChartShow
+	good  bool
 	err   error
 	at    time.Time
 	ttl   time.Duration
+}
+
+// chartCall is a fetch in flight. Everyone who wants that genre while it
+// runs waits for it, so Apple is asked once however many ask at once.
+type chartCall struct {
+	done  chan struct{}
+	shows []ChartShow
+	err   error
 }
 
 func (s *Service) now() time.Time {
@@ -137,35 +149,60 @@ func (s *Service) Chart(ctx context.Context, v Viewer, genre int) ([]ChartShow, 
 }
 
 // chart is genre's resolved chart for everyone, from the cache while it is
-// fresh. A failure is kept for chartRetry and never replaces a good chart
-// another request has just kept.
+// fresh. Otherwise one fetch runs for each genre at a time and every caller
+// waits for it; the fetch does not belong to any of them, so a caller who
+// leaves does not end it for the rest. A failed fetch keeps the last good
+// chart, served for chartRetry before Apple is asked again; with no good
+// chart yet, the failure is kept for chartRetry.
 func (s *Service) chart(ctx context.Context, genre int) ([]ChartShow, error) {
 	s.chartMu.Lock()
 	if e, ok := s.charts[genre]; ok && s.now().Sub(e.at) < e.ttl {
 		s.chartMu.Unlock()
 		return e.shows, e.err
 	}
+	call, running := s.chartCalls[genre]
+	if !running {
+		call = &chartCall{done: make(chan struct{})}
+		if s.chartCalls == nil {
+			s.chartCalls = map[int]*chartCall{}
+		}
+		s.chartCalls[genre] = call
+		go s.refreshChart(context.WithoutCancel(ctx), genre, call)
+	}
 	s.chartMu.Unlock()
-
-	shows, err := s.fetchChart(ctx, genre)
-	if errors.Is(ctx.Err(), context.Canceled) {
-		// The caller left: say nothing about Apple, and keep nothing.
+	select {
+	case <-call.done:
+		return call.shows, call.err
+	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	ttl := chartTTL
-	if err != nil {
-		shows, ttl = nil, chartRetry
-	}
+}
+
+// refreshChart runs one fetch of genre's chart, keeps what it learned, and
+// hands the answer to everyone waiting on call.
+func (s *Service) refreshChart(ctx context.Context, genre int, call *chartCall) {
+	shows, err := s.fetchChart(ctx, genre)
 	s.chartMu.Lock()
 	defer s.chartMu.Unlock()
 	if s.charts == nil {
 		s.charts = map[int]chartEntry{}
 	}
-	if cur, ok := s.charts[genre]; ok && err != nil && cur.err == nil && s.now().Sub(cur.at) < cur.ttl {
-		return cur.shows, nil
+	prev := s.charts[genre]
+	switch {
+	case err == nil:
+		s.charts[genre] = chartEntry{shows: shows, good: true, at: s.now(), ttl: chartTTL}
+	case prev.good:
+		// A failure never replaces a good chart: keep serving it, and ask
+		// Apple again after chartRetry.
+		s.log().Info("podcasts: chart failed, serving the last one", "genre", genre, "err", err)
+		s.charts[genre] = chartEntry{shows: prev.shows, good: true, at: s.now(), ttl: chartRetry}
+		shows, err = prev.shows, nil
+	default:
+		s.charts[genre] = chartEntry{err: err, at: s.now(), ttl: chartRetry}
 	}
-	s.charts[genre] = chartEntry{shows: shows, err: err, at: s.now(), ttl: ttl}
-	return shows, err
+	call.shows, call.err = shows, err
+	delete(s.chartCalls, genre)
+	close(call.done)
 }
 
 // fetchChart asks Apple for genre's top podcasts, then looks their feed URLs

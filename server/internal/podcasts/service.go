@@ -71,6 +71,8 @@ type Service struct {
 	locks   sync.Map // feed id or URL to *sync.Mutex
 	chartMu sync.Mutex
 	charts  map[int]chartEntry // by genre id, only ids in Genres
+	// chartCalls are the chart fetches running, by genre id.
+	chartCalls map[int]*chartCall
 }
 
 // NewService builds a service whose every fetch goes through g.

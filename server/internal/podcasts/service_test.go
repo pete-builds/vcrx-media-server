@@ -353,3 +353,22 @@ func TestSearchDirectory(t *testing.T) {
 		t.Fatalf("kids results %+v", res)
 	}
 }
+
+// The directory can list one feed twice; each feed is a result once.
+func TestSearchDirectoryListsEachFeedOnce(t *testing.T) {
+	t.Parallel()
+	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"results":[
+			{"collectionName":"Tide Tables","feedUrl":"https://feeds.example.com/tide.xml"},
+			{"collectionName":"Tide Tables (again)","feedUrl":"https://feeds.example.com/tide.xml"},
+			{"collectionName":"Tide Tables (anchor)","feedUrl":"https://feeds.example.com/tide.xml#latest"},
+			{"collectionName":"Salty","feedUrl":"https://feeds.example.com/salty.xml"}]}`)
+	}))
+	defer itunes.Close()
+	s := NewService(&Store{}, Guard{AllowHosts: []string{strings.TrimPrefix(itunes.URL, "http://")}}, "")
+	s.Search, s.SearchURL = true, itunes.URL+"/search"
+	res, err := s.SearchDirectory(context.Background(), Viewer{}, "tide")
+	if err != nil || len(res) != 2 || res[0].Title != "Tide Tables" || res[1].Title != "Salty" {
+		t.Fatalf("results %+v %v", res, err)
+	}
+}

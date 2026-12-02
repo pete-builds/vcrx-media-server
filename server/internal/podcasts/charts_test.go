@@ -25,15 +25,30 @@ type appleCharts struct {
 	single  atomic.Bool // the chart lists one show, as an object
 	mu      sync.Mutex
 	asked   []string // chart paths and lookup queries, in order
+	// hold, while set, keeps Comedy's (1303) chart request waiting until it
+	// is closed; held tells the test each time one is waiting.
+	hold atomic.Pointer[chan struct{}]
+	held chan struct{}
+}
+
+// holdComedy makes Comedy's chart requests wait until release is called.
+func (a *appleCharts) holdComedy() (release func()) {
+	ch := make(chan struct{})
+	a.hold.Store(&ch)
+	return func() { close(ch) }
 }
 
 func newAppleCharts(t *testing.T) *appleCharts {
 	t.Helper()
-	a := &appleCharts{}
+	a := &appleCharts{held: make(chan struct{}, 100)}
 	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		a.asked = append(a.asked, r.URL.Path+"?"+r.URL.RawQuery)
 		a.mu.Unlock()
+		if h := a.hold.Load(); h != nil && strings.Contains(r.URL.Path, "genre=1303/") {
+			a.held <- struct{}{}
+			<-*h
+		}
 		if a.fail.Load() {
 			http.Error(w, "busy", http.StatusServiceUnavailable)
 			return
@@ -332,5 +347,128 @@ func TestCategoriesAreEachPersonsOwn(t *testing.T) {
 	}
 	if ids, _, _ := s.Categories(ctx, bob); fmt.Sprint(ids) != "[1303]" {
 		t.Fatalf("stale genre: %v", ids)
+	}
+}
+
+// Many people opening the same row at once start one fetch, not one each;
+// a genre being fetched does not hold up another.
+func TestChartFetchesOnceForManyCallers(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	release := a.holdComedy()
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if shows, err := s.Chart(context.Background(), Viewer{UserID: 1}, 1303); err != nil || len(shows) != 3 {
+				t.Errorf("caller: %q %v", titles(shows), err)
+			}
+		}()
+	}
+	<-a.held
+	// News answers while Comedy's fetch waits.
+	if shows, err := s.Chart(context.Background(), Viewer{UserID: 1}, 1489); err != nil || len(shows) != 3 {
+		t.Fatalf("another genre waited: %q %v", titles(shows), err)
+	}
+	time.Sleep(100 * time.Millisecond) // the rest are waiting on the fetch in flight
+	release()
+	wg.Wait()
+	if a.charts.Load() != 2 || a.lookups.Load() != 2 {
+		t.Fatalf("20 callers for Comedy and one for News made %d chart and %d lookup requests, want 2 and 2", a.charts.Load(), a.lookups.Load())
+	}
+}
+
+// A caller who leaves gets their own error at once, but the fetch is not
+// theirs: it finishes for the others waiting, and what it found is kept.
+func TestChartCallerWhoLeavesDoesNotEndTheFetch(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	release := a.holdComedy()
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	ctx, cancel := context.WithCancel(context.Background())
+	left := make(chan error, 1)
+	go func() {
+		_, err := s.Chart(ctx, Viewer{UserID: 1}, 1303)
+		left <- err
+	}()
+	<-a.held // the leaver started the fetch
+	stayed := make(chan string, 1)
+	go func() {
+		shows, err := s.Chart(context.Background(), Viewer{UserID: 2}, 1303)
+		stayed <- fmt.Sprintf("%s %v", titles(shows), err)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	if err := <-left; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the leaver got %v", err)
+	}
+	release()
+	if got := <-stayed; got != "Harbor Laughs, Late Static, Lone Show <nil>" {
+		t.Fatalf("the one who stayed got %q", got)
+	}
+	if shows, err := s.Chart(context.Background(), Viewer{UserID: 3}, 1303); err != nil || len(shows) != 3 || a.charts.Load() != 1 {
+		t.Fatalf("after: %q %v, %d chart requests", titles(shows), err, a.charts.Load())
+	}
+}
+
+// When Apple fails after the chart has gone stale, the last good chart is
+// served, not an error, and Apple is asked again a minute later.
+func TestChartServesTheLastGoodOneWhenAppleFails(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	ctx := context.Background()
+	if _, err := s.Chart(ctx, Viewer{UserID: 1}, 1303); err != nil {
+		t.Fatal(err)
+	}
+	a.fail.Store(true)
+	clock = clock.Add(chartTTL)
+	for i, step := range []time.Duration{0, chartRetry - time.Second, time.Second} {
+		clock = clock.Add(step)
+		shows, err := s.Chart(ctx, Viewer{UserID: 1}, 1303)
+		if err != nil || titles(shows) != "Harbor Laughs, Late Static, Lone Show" {
+			t.Fatalf("step %d: %q %v", i, titles(shows), err)
+		}
+	}
+	// Two failed asks: when it went stale, and a minute later; none between.
+	if req := a.requests(); len(req) != 4 {
+		t.Fatalf("asked Apple %q", req)
+	}
+	if shows, _ := s.Chart(ctx, Viewer{UserID: 2, NoExplicit: true}, 1303); titles(shows) != "Harbor Laughs, Lone Show" {
+		t.Fatalf("kids row from the last good chart: %q", titles(shows))
+	}
+	a.fail.Store(false)
+	clock = clock.Add(chartRetry)
+	if _, err := s.Chart(ctx, Viewer{UserID: 1}, 1303); err != nil || a.charts.Load() != 2 {
+		t.Fatalf("Apple back: %v, %d good chart answers", err, a.charts.Load())
+	}
+}
+
+// A lookup's feed must be http or https; anything else is dropped.
+func TestChartDropsFeedsThatAreNotHTTP(t *testing.T) {
+	t.Parallel()
+	apple := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/lookup" {
+			_, _ = io.WriteString(w, `{"results":[
+				{"collectionId":1,"collectionName":"Local File","feedUrl":"file:///etc/passwd"},
+				{"collectionId":2,"collectionName":"Old FTP","feedUrl":"ftp://feeds.example.com/a.xml"},
+				{"collectionId":3,"collectionName":"Fine","feedUrl":"https://feeds.example.com/fine.xml"},
+				{"collectionId":4,"collectionName":"Script","feedUrl":"javascript:alert(1)"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"feed":{"entry":[{"id":{"attributes":{"im:id":"1"}}},{"id":{"attributes":{"im:id":"2"}}},
+			{"id":{"attributes":{"im:id":"3"}}},{"id":{"attributes":{"im:id":"4"}}}]}}`)
+	}))
+	defer apple.Close()
+	s := NewService(&Store{DB: openDB(t)}, Guard{AllowHosts: []string{strings.TrimPrefix(apple.URL, "http://")}}, "")
+	s.Search, s.ChartURL, s.LookupURL = true, apple.URL+"/rss", apple.URL+"/lookup"
+	shows, err := s.Chart(context.Background(), Viewer{UserID: 1}, 1303)
+	if err != nil || titles(shows) != "Fine" {
+		t.Fatalf("%q %v", titles(shows), err)
 	}
 }

@@ -383,7 +383,8 @@ func TestPodcastCategoriesAndCharts(t *testing.T) {
 		t.Fatalf("the admin has the friend's picks: %+v", c)
 	}
 	for _, bad := range []any{map[string]any{"picked": []int{1303, 4242}}, map[string]any{}, map[string]any{"picked": "1303"},
-		map[string]any{"picked": []int{1303}, "extra": 1}, map[string]any{"picked": make([]int, 39)}} {
+		map[string]any{"picked": []int{1303}, "extra": 1}, map[string]any{"picked": append(make([]int, 0, 20), 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303,
+			1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303)}} {
 		if r := f.do("PUT", "/api/v1/podcasts/categories", f.friendTok, bad); r.code != 400 {
 			t.Errorf("bad picks %v: %d %s", bad, r.code, r.body)
 		}
@@ -440,9 +441,18 @@ func TestPodcastCategoriesAndCharts(t *testing.T) {
 
 	// Search off: the categories and charts answer as search does.
 	f.srv.Podcasts.Service.Search = false
-	for _, rt := range []struct{ method, path string }{{"GET", "/api/v1/podcasts/categories"}, {"PUT", "/api/v1/podcasts/categories"}, {"GET", "/api/v1/podcasts/charts/1303"}} {
+	offRoutes := []struct{ method, path string }{{"GET", "/api/v1/podcasts/categories"}, {"PUT", "/api/v1/podcasts/categories"},
+		{"GET", "/api/v1/podcasts/charts/1303"}, {"GET", "/api/v1/podcasts/charts/x"}}
+	for _, rt := range offRoutes {
 		if r := f.do(rt.method, rt.path, f.friendTok, map[string]any{"picked": []int{1303}}); r.code != 404 || !strings.Contains(string(r.body), "search_off") {
 			t.Errorf("%s %s with search off: %d %s", rt.method, rt.path, r.code, r.body)
+		}
+	}
+	// Podcasts off: every one says so, whatever the id.
+	f.srv.Podcasts = nil
+	for _, rt := range offRoutes {
+		if r := f.do(rt.method, rt.path, f.friendTok, map[string]any{"picked": []int{1303}}); r.code != 404 || !strings.Contains(string(r.body), "podcasts_off") {
+			t.Errorf("%s %s with podcasts off: %d %s", rt.method, rt.path, r.code, r.body)
 		}
 	}
 }

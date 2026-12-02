@@ -64,11 +64,14 @@ func (s *Service) SearchDirectory(ctx context.Context, v Viewer, term string) ([
 		return nil, fmt.Errorf("search: %w", err)
 	}
 	out := []SearchResult{}
+	seen := map[string]bool{}
 	for _, r := range body.Results {
-		feed := httpURL(r.FeedURL)
-		if feed == "" {
+		// Each feed once: the directory can list one feed twice.
+		feed := feedKey(httpURL(r.FeedURL))
+		if feed == "" || seen[feed] {
 			continue
 		}
+		seen[feed] = true
 		ex := strings.EqualFold(r.CollectionExplicitness, "explicit")
 		if ex && v.NoExplicit {
 			continue

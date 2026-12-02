@@ -211,7 +211,8 @@ func (s *Server) podcastSetCategories(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &body) {
 		return
 	}
-	if body.Picked == nil || len(*body.Picked) > 2*len(podcasts.Genres) {
+	// At most one of each category.
+	if body.Picked == nil || len(*body.Picked) > len(podcasts.Genres) {
 		writeError(w, http.StatusBadRequest, "bad_request", "picked is a list of category ids from GET /api/v1/podcasts/categories.")
 		return
 	}
@@ -228,8 +229,11 @@ func (s *Server) podcastSetCategories(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) podcastChart(w http.ResponseWriter, r *http.Request) {
+	if !s.podcastSearchGate(w) {
+		return
+	}
 	id, ok := pathID(w, r, "genre_id")
-	if !ok || !s.podcastSearchGate(w) {
+	if !ok {
 		return
 	}
 	g, known := podcasts.GenreByID(int(min(id, 1<<30)))

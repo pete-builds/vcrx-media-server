@@ -40,6 +40,39 @@ object PodcastCharts {
     /** The line under a show's title: its author, and Explicit when Apple marks it. */
     fun note(show: PodcastChartShow): String = listOfNotNull(show.author.takeIf { it.isNotBlank() }, "Explicit".takeIf { show.explicit }).joinToString(" · ")
 
+    /**
+     * Each feed once, first kept, blank feeds dropped: the server dedupes, but a list
+     * keyed by feed URL would crash on a repeat, so the phone makes sure.
+     */
+    fun <T> eachFeedOnce(items: List<T>, feed: (T) -> String): List<T> = items.filter { feed(it).isNotBlank() }.distinctBy(feed)
+
+    /** Whether a tap on Subscribe starts a subscription: not while one to that feed runs, nor once subscribed. */
+    fun canStartSubscribe(feedUrl: String, pending: Set<String>, done: Set<String>): Boolean =
+        feedUrl.isNotBlank() && feedUrl !in pending && feedUrl !in done
+
+    /**
+     * The screen's one copy of the person's categories: the first-open picker and the
+     * Popular tab share it. Every load notes the [revision] it started at, and a save
+     * moves the revision on, so a load that started before a save and answers after it
+     * is ignored: a save always wins over an older response.
+     */
+    data class CategoryState(
+        val value: PodcastCategories? = null,
+        val loading: Boolean = false,
+        val failed: String? = null,
+        val revision: Int = 0,
+    ) {
+        fun startLoad(): CategoryState = copy(loading = true, failed = null)
+
+        fun loaded(startedAt: Int, answer: PodcastCategories): CategoryState =
+            if (startedAt != revision) this else copy(value = answer, loading = false, failed = null)
+
+        fun loadFailed(startedAt: Int, message: String): CategoryState =
+            if (startedAt != revision) this else copy(loading = false, failed = message)
+
+        fun saved(answer: PodcastCategories): CategoryState = CategoryState(value = answer, revision = revision + 1)
+    }
+
     /** The letter on a show's tile, since chart shows carry no artwork. */
     fun initial(title: String): String = title.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
 }
