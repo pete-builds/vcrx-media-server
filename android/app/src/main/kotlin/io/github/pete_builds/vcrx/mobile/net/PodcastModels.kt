@@ -99,6 +99,47 @@ data class PodcastSearchResult(
 @Serializable
 data class PodcastSearchResponse(val results: List<PodcastSearchResult> = emptyList())
 
+/** One of Apple's top-level podcast genres, which a person picks for their Popular rows. */
+@Serializable
+data class PodcastCategory(val id: Int, val name: String = "")
+
+/**
+ * GET and PUT /api/v1/podcasts/categories: every category, the person's picks in their
+ * order, and whether they have chosen yet (picking none is a choice; false, the app asks).
+ */
+@Serializable
+data class PodcastCategories(
+    val categories: List<PodcastCategory> = emptyList(),
+    val picked: List<Int> = emptyList(),
+    val chosen: Boolean = false,
+)
+
+/** PUT /api/v1/podcasts/categories. */
+@Serializable
+data class PodcastCategoriesRequest(val picked: List<Int>)
+
+/**
+ * A show in a Popular row. Subscribing sends its [feedUrl]; [podcastId] is the person's
+ * own show when [subscribed]. No artwork, so nothing loads from Apple.
+ */
+@Serializable
+data class PodcastChartShow(
+    val title: String = "",
+    val author: String = "",
+    @SerialName("feed_url") val feedUrl: String = "",
+    val genre: String = "",
+    val explicit: Boolean = false,
+    val subscribed: Boolean = false,
+    @SerialName("podcast_id") val podcastId: Long? = null,
+)
+
+/** GET /api/v1/podcasts/charts/{genre_id}: one category's Popular row. */
+@Serializable
+data class PodcastChart(
+    val category: PodcastCategory = PodcastCategory(0),
+    val shows: List<PodcastChartShow> = emptyList(),
+)
+
 /** POST /api/v1/podcasts/opml: how many feeds were added, how many were already there, and those that failed with why. */
 @Serializable
 data class OpmlImportResult(

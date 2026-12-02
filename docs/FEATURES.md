@@ -132,12 +132,14 @@ podcasts:
   enabled: true
   refresh_hours: 4      # how often subscribed feeds are read again (1 to 168)
   max_episodes: 500     # newest episodes kept per feed (up to 5000)
-  search: false         # true: search Apple's podcast directory by name
+  search: false         # true: search Apple's podcast directory by name, and Popular rows by category
 ```
 
 Accounts and household profiles subscribe to shows by their RSS feed URL, or import an OPML file from another podcast app (and export one back). A feed is fetched once per server however many people subscribe, read again every `refresh_hours` with a conditional request (ETag and Last-Modified), and dropped with its episodes and artwork when its last subscriber leaves. RSS 2.0 with the iTunes and Podcasting 2.0 tags is read: title, author, description, artwork, and per episode its guid, date, length, enclosure, artwork, season and episode number, type and chapters URL. Feeds are capped at 10 MB, artwork at 5 MB.
 
 Subscriptions, the place reached in each episode, played and "new" (out in the last 30 days, not started) are each person's own. Artwork is downloaded by the server and served from it; episode audio is never stored but played through the server (`GET /api/v1/podcasts/episodes/{id}/stream`), which passes byte ranges on to the podcast's host, so players seek and a phone can download an episode for offline listening through the same route. A profile with a content rating ceiling below R (a kids' profile) never sees a show or episode marked explicit. Invited devices and linked friends' servers get no podcasts at all.
+
+With `search` on, the phone's Podcasts screen has a search box on top and a Popular tab: the first time someone opens Podcasts they pick categories (Apple's 19 top-level podcast genres, each person their own, changeable later), and each pick gets a "Popular in" row from Apple's chart for that genre, fetched by the server and kept 4 hours, each show one tap from subscribing. A kids' profile's rows leave out shows Apple marks explicit.
 
 The web app has a Podcasts page (add by URL, search when `search` is on, new episodes, your shows with unplayed counts, OPML), a page per show, and a podcast mode for the player bar: skip back 15 and forward 30 seconds, speed from 0.8 to 2.5, a sleep timer, the place saved every 15 seconds and on pause, and lock screen controls. The TV app lists your shows in a Podcasts row and plays them with the same controls; subscribing is done on the web or phone.
 

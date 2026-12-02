@@ -1,0 +1,336 @@
+package podcasts
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// appleCharts stands in for Apple's top podcasts chart and lookup. The chart
+// lists four shows; the lookup answers in another order, leaves one without
+// a feed, and adds one the chart never named.
+type appleCharts struct {
+	srv     *httptest.Server
+	charts  atomic.Int32
+	lookups atomic.Int32
+	fail    atomic.Bool
+	single  atomic.Bool // the chart lists one show, as an object
+	mu      sync.Mutex
+	asked   []string // chart paths and lookup queries, in order
+}
+
+func newAppleCharts(t *testing.T) *appleCharts {
+	t.Helper()
+	a := &appleCharts{}
+	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		a.asked = append(a.asked, r.URL.Path+"?"+r.URL.RawQuery)
+		a.mu.Unlock()
+		if a.fail.Load() {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/rss/toppodcasts/"):
+			a.charts.Add(1)
+			if a.single.Load() {
+				_, _ = io.WriteString(w, `{"feed":{"entry":{"im:name":{"label":"Lone Show"},"id":{"attributes":{"im:id":"104"}}}}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"feed":{"entry":[
+				{"im:name":{"label":"Harbor Laughs"},"id":{"attributes":{"im:id":"101"}}},
+				{"im:name":{"label":"Late Static"},"id":{"attributes":{"im:id":"102"}}},
+				{"im:name":{"label":"No Feed Here"},"id":{"attributes":{"im:id":"103"}}},
+				{"im:name":{"label":"Harbor Laughs again"},"id":{"attributes":{"im:id":"101"}}},
+				{"im:name":{"label":"Lone Show"},"id":{"attributes":{"im:id":"104"}}},
+				{"im:name":{"label":"Junk"},"id":{"attributes":{"im:id":"x"}}}]}}`)
+		case r.URL.Path == "/lookup":
+			a.lookups.Add(1)
+			_, _ = io.WriteString(w, `{"resultCount":5,"results":[
+				{"collectionId":104,"collectionName":"Lone Show","artistName":"Dee","feedUrl":"https://feeds.example.com/lone.xml#top","primaryGenreName":"Comedy","collectionExplicitness":"notExplicit"},
+				{"collectionId":102,"collectionName":"Late Static","artistName":"Bob","feedUrl":"https://feeds.example.com/static.xml","primaryGenreName":"Comedy","collectionExplicitness":"explicit"},
+				{"collectionId":101,"collectionName":"Harbor Laughs","artistName":"Ann","feedUrl":"https://feeds.example.com/harbor.xml","primaryGenreName":"Comedy","collectionExplicitness":"notExplicit"},
+				{"collectionId":103,"collectionName":"No Feed Here","artistName":"Cy"},
+				{"collectionId":999,"collectionName":"Never Charted","feedUrl":"https://feeds.example.com/never.xml"}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(a.srv.Close)
+	return a
+}
+
+func (a *appleCharts) requests() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.asked...)
+}
+
+// chartService is a service whose Apple is a, on a test clock.
+func chartService(t *testing.T, a *appleCharts, clock *time.Time) *Service {
+	t.Helper()
+	s := NewService(&Store{DB: openDB(t)}, Guard{AllowHosts: []string{strings.TrimPrefix(a.srv.URL, "http://")}}, "")
+	s.Search = true
+	s.ChartURL, s.LookupURL = a.srv.URL+"/rss/toppodcasts", a.srv.URL+"/lookup"
+	s.Now = func() time.Time { return *clock }
+	return s
+}
+
+func titles(shows []ChartShow) string {
+	var t []string
+	for _, c := range shows {
+		t = append(t, c.Title)
+	}
+	return strings.Join(t, ", ")
+}
+
+// A chart is Apple's order, each show once, resolved to its feed in one
+// lookup; only the genre id and the shows' Apple ids are sent. It is kept
+// for four hours for everyone, and a kids profile's row leaves out what
+// Apple marks explicit, from the same kept chart.
+func TestChartResolvesInOrderAndIsKept(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	ctx := context.Background()
+
+	shows, err := s.Chart(ctx, Viewer{UserID: 1}, 1303)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(shows); got != "Harbor Laughs, Late Static, Lone Show" {
+		t.Fatalf("row %q", got)
+	}
+	if !shows[1].Explicit || shows[0].Explicit || shows[0].FeedURL != "https://feeds.example.com/harbor.xml" || shows[0].Author != "Ann" {
+		t.Fatalf("shows %+v", shows)
+	}
+	if shows[2].FeedURL != "https://feeds.example.com/lone.xml" {
+		t.Fatalf("a fragment is not part of the feed: %q", shows[2].FeedURL)
+	}
+	req := a.requests()
+	if len(req) != 2 || req[0] != "/rss/toppodcasts/limit=30/genre=1303/json?" || req[1] != "/lookup?entity=podcast&id=101%2C102%2C103%2C104" {
+		t.Fatalf("asked Apple %q", req)
+	}
+
+	kid := Viewer{UserID: 2, NoExplicit: true}
+	if shows, _ := s.Chart(ctx, kid, 1303); titles(shows) != "Harbor Laughs, Lone Show" {
+		t.Fatalf("kids row %q", titles(shows))
+	}
+	clock = clock.Add(chartTTL - time.Second)
+	if _, err := s.Chart(ctx, Viewer{UserID: 1}, 1303); err != nil || a.charts.Load() != 1 || a.lookups.Load() != 1 {
+		t.Fatalf("a kept chart asked Apple again: %d charts, %d lookups, %v", a.charts.Load(), a.lookups.Load(), err)
+	}
+	clock = clock.Add(2 * time.Second)
+	if _, err := s.Chart(ctx, Viewer{UserID: 1}, 1303); err != nil || a.charts.Load() != 2 {
+		t.Fatalf("an old chart was not read again: %d, %v", a.charts.Load(), err)
+	}
+	// Each genre is its own chart.
+	if _, err := s.Chart(ctx, Viewer{UserID: 1}, 1489); err != nil || a.charts.Load() != 3 {
+		t.Fatalf("another genre: %d, %v", a.charts.Load(), err)
+	}
+}
+
+// A kids profile never sees a show Apple marks explicit, however the row is
+// built: from Apple or from the kept chart, first or second.
+func TestChartHidesExplicitFromAKidsProfile(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	kid := Viewer{UserID: 1, NoExplicit: true}
+	for i := range 2 {
+		shows, err := s.Chart(context.Background(), kid, 1303)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range shows {
+			if c.Explicit || c.Title == "Late Static" {
+				t.Fatalf("call %d: the kids profile sees %+v", i, c)
+			}
+		}
+		if len(shows) != 2 {
+			t.Fatalf("call %d: kids row %q", i, titles(shows))
+		}
+	}
+	if shows, _ := s.Chart(context.Background(), Viewer{UserID: 2}, 1303); titles(shows) != "Harbor Laughs, Late Static, Lone Show" {
+		t.Fatalf("a grown-up's row after the kid's: %q", titles(shows))
+	}
+}
+
+// Only the listed genres are ever asked of Apple, and only while search is on.
+func TestChartRefusesAnUnlistedGenreAndSearchOff(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	for _, g := range []int{0, -1303, 1, 1300, 26, 99999, 1303 + 1<<32} {
+		if _, err := s.Chart(context.Background(), Viewer{UserID: 1}, g); !errors.Is(err, ErrUnknownGenre) {
+			t.Errorf("genre %d: %v", g, err)
+		}
+	}
+	s.Search = false
+	if _, err := s.Chart(context.Background(), Viewer{UserID: 1}, 1303); !errors.Is(err, ErrSearchOff) {
+		t.Errorf("search off: %v", err)
+	}
+	if req := a.requests(); len(req) != 0 {
+		t.Fatalf("asked Apple %q", req)
+	}
+	if len(Genres) != 19 {
+		t.Fatalf("%d genres", len(Genres))
+	}
+	seen := map[int]bool{}
+	for _, g := range Genres {
+		if seen[g.ID] || g.Name == "" {
+			t.Errorf("genre %+v repeated or unnamed", g)
+		}
+		seen[g.ID] = true
+		if got, ok := GenreByID(g.ID); !ok || got != g {
+			t.Errorf("GenreByID(%d) = %+v %v", g.ID, got, ok)
+		}
+	}
+}
+
+// A failed chart is kept for a minute, so a struggling Apple is not asked on
+// every visit, then asked again.
+func TestChartFailureIsRetriedAfterAMinute(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	a.fail.Store(true)
+	if _, err := s.Chart(context.Background(), Viewer{UserID: 1}, 1303); err == nil {
+		t.Fatal("a failed chart answered")
+	}
+	a.fail.Store(false)
+	if _, err := s.Chart(context.Background(), Viewer{UserID: 1}, 1303); err == nil || len(a.requests()) != 1 {
+		t.Fatalf("asked again within the minute: %v %q", err, a.requests())
+	}
+	clock = clock.Add(chartRetry)
+	if shows, err := s.Chart(context.Background(), Viewer{UserID: 1}, 1303); err != nil || len(shows) != 3 {
+		t.Fatalf("after the minute: %q %v", titles(shows), err)
+	}
+}
+
+// Apple sends a chart of one show as an object, not a list.
+func TestChartOfOne(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	a.single.Store(true)
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	shows, err := s.Chart(context.Background(), Viewer{UserID: 1}, 1303)
+	if err != nil || titles(shows) != "Lone Show" {
+		t.Fatalf("%q %v", titles(shows), err)
+	}
+}
+
+// A show the viewer subscribes to is marked, with their show's id, matched
+// by its feed URL; another person's subscription marks nothing for them.
+func TestChartMarksTheViewersSubscriptions(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	ctx := context.Background()
+	var id int64
+	if err := s.Store.DB.QueryRow(`INSERT INTO podcasts (feed_url, title, added_at) VALUES ('https://feeds.example.com/lone.xml', 'Lone Show', 0) RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.Subscribe(ctx, 1, id); err != nil {
+		t.Fatal(err)
+	}
+	shows, err := s.Chart(ctx, Viewer{UserID: 1}, 1303)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range shows {
+		want := c.Title == "Lone Show"
+		if c.Subscribed != want || (want && c.PodcastID != id) || (!want && c.PodcastID != 0) {
+			t.Errorf("ann: %+v", c)
+		}
+	}
+	shows, _ = s.Chart(ctx, Viewer{UserID: 2}, 1303)
+	for _, c := range shows {
+		if c.Subscribed || c.PodcastID != 0 {
+			t.Errorf("bob sees ann's subscription: %+v", c)
+		}
+	}
+}
+
+// A row holds at most ChartRow shows.
+func TestChartRowIsCapped(t *testing.T) {
+	t.Parallel()
+	var entries, results []string
+	for i := 1; i <= 40; i++ {
+		entries = append(entries, fmt.Sprintf(`{"id":{"attributes":{"im:id":"%d"}}}`, i))
+		results = append(results, fmt.Sprintf(`{"collectionId":%d,"collectionName":"Show %d","feedUrl":"https://feeds.example.com/%d.xml"}`, i, i, i))
+	}
+	var lookup atomic.Value
+	apple := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/lookup" {
+			lookup.Store(r.URL.Query().Get("id"))
+			_, _ = io.WriteString(w, `{"results":[`+strings.Join(results, ",")+`]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"feed":{"entry":[`+strings.Join(entries, ",")+`]}}`)
+	}))
+	defer apple.Close()
+	s := NewService(&Store{DB: openDB(t)}, Guard{AllowHosts: []string{strings.TrimPrefix(apple.URL, "http://")}}, "")
+	s.Search, s.ChartURL, s.LookupURL = true, apple.URL+"/rss", apple.URL+"/lookup"
+	shows, err := s.Chart(context.Background(), Viewer{UserID: 1}, 1318)
+	if err != nil || len(shows) != ChartRow || shows[0].Title != "Show 1" {
+		t.Fatalf("%d shows, %v", len(shows), err)
+	}
+	if ids, _ := lookup.Load().(string); strings.Count(ids, ",") != chartFetch-1 {
+		t.Fatalf("looked up %q, want the first %d", ids, chartFetch)
+	}
+}
+
+// Each person's categories are their own; picking none is a choice; an id
+// not on the list saves nothing.
+func TestCategoriesAreEachPersonsOwn(t *testing.T) {
+	t.Parallel()
+	s := NewService(&Store{DB: openDB(t)}, Guard{}, "")
+	ctx := context.Background()
+	ann, bob := Viewer{UserID: 1}, Viewer{UserID: 2}
+	if ids, chosen, err := s.Categories(ctx, ann); err != nil || chosen || len(ids) != 0 {
+		t.Fatalf("before choosing: %v %v %v", ids, chosen, err)
+	}
+	if got, err := s.SetCategories(ctx, ann, []int{1489, 1303, 1489}); err != nil || fmt.Sprint(got) != "[1489 1303]" {
+		t.Fatalf("save: %v %v", got, err)
+	}
+	if ids, chosen, _ := s.Categories(ctx, ann); !chosen || fmt.Sprint(ids) != "[1489 1303]" {
+		t.Fatalf("ann's: %v %v", ids, chosen)
+	}
+	if ids, chosen, _ := s.Categories(ctx, bob); chosen || len(ids) != 0 {
+		t.Fatalf("bob has ann's: %v %v", ids, chosen)
+	}
+	if _, err := s.SetCategories(ctx, ann, []int{1303, 4242}); !errors.Is(err, ErrUnknownGenre) {
+		t.Fatalf("unknown genre: %v", err)
+	}
+	if ids, _, _ := s.Categories(ctx, ann); fmt.Sprint(ids) != "[1489 1303]" {
+		t.Fatalf("a refused save changed ann's: %v", ids)
+	}
+	if _, err := s.SetCategories(ctx, bob, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ids, chosen, _ := s.Categories(ctx, bob); !chosen || len(ids) != 0 {
+		t.Fatalf("bob chose none: %v %v", ids, chosen)
+	}
+	// A genre since dropped from the list is skipped on reading.
+	if _, err := s.Store.DB.Exec(`UPDATE podcast_categories SET genre_ids = '1303,7777' WHERE user_id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	if ids, _, _ := s.Categories(ctx, bob); fmt.Sprint(ids) != "[1303]" {
+		t.Fatalf("stale genre: %v", ids)
+	}
+}

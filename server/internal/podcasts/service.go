@@ -61,14 +61,23 @@ type Service struct {
 	// (tests point it elsewhere).
 	Search    bool
 	SearchURL string
+	// ChartURL and LookupURL are Apple's top podcasts chart (a genre's is
+	// ChartURL/limit=n/genre=id/json) and its lookup by id, for the Popular
+	// rows, also only while Search is on (tests point them elsewhere).
+	ChartURL, LookupURL string
+	// Now is the clock for the chart cache; nil is time.Now.
+	Now func() time.Time
 
-	locks sync.Map // feed id or URL to *sync.Mutex
+	locks   sync.Map // feed id or URL to *sync.Mutex
+	chartMu sync.Mutex
+	charts  map[int]chartEntry // by genre id, only ids in Genres
 }
 
 // NewService builds a service whose every fetch goes through g.
 func NewService(store *Store, g Guard, imageDir string) *Service {
 	return &Service{Store: store, Guard: g, Client: g.Client(15 * time.Second), Stream: g.Client(20 * time.Second), ImageDir: imageDir,
-		MaxEpisodes: DefaultMaxEpisodes, Interval: DefaultInterval, UserAgent: "VCRX podcasts", SearchURL: "https://itunes.apple.com/search"}
+		MaxEpisodes: DefaultMaxEpisodes, Interval: DefaultInterval, UserAgent: "VCRX podcasts", SearchURL: "https://itunes.apple.com/search",
+		ChartURL: "https://itunes.apple.com/us/rss/toppodcasts", LookupURL: "https://itunes.apple.com/lookup"}
 }
 
 func (s *Service) log() *slog.Logger {

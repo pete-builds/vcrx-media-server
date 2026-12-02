@@ -1,0 +1,318 @@
+package podcasts
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Popular podcasts by category: Apple's public top podcasts chart for each of
+// its top-level genres, fetched by the server only while podcasts.search is on
+// (clients never contact Apple), resolved to feed URLs, kept a few hours, and
+// filtered for each viewer after the cache (a kids profile never sees a show
+// Apple marks explicit). Which categories each person picked is their own
+// setting, kept in podcast_categories.
+
+// Genre is one of Apple's top-level podcast genres.
+type Genre struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+// Genres are the categories a person may pick, by name. Each id was checked
+// against Apple's chart feed for it; the server asks Apple for no other.
+var Genres = []Genre{
+	{1301, "Arts"},
+	{1321, "Business"},
+	{1303, "Comedy"},
+	{1304, "Education"},
+	{1483, "Fiction"},
+	{1511, "Government"},
+	{1512, "Health & Fitness"},
+	{1487, "History"},
+	{1305, "Kids & Family"},
+	{1502, "Leisure"},
+	{1310, "Music"},
+	{1489, "News"},
+	{1314, "Religion & Spirituality"},
+	{1533, "Science"},
+	{1324, "Society & Culture"},
+	{1545, "Sports"},
+	{1318, "Technology"},
+	{1488, "True Crime"},
+	{1309, "TV & Film"},
+}
+
+// GenreByID is the genre with this id, if it is one of Genres.
+func GenreByID(id int) (Genre, bool) {
+	for _, g := range Genres {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	return Genre{}, false
+}
+
+// ErrUnknownGenre is a genre id that is not one of Genres.
+var ErrUnknownGenre = errors.New("not a podcast category")
+
+const (
+	// chartFetch is how many shows are asked of Apple per chart: more than a
+	// row holds, so a kids profile's row is still full after explicit shows go.
+	chartFetch = 30
+	// ChartRow is the most shows a Popular row holds.
+	ChartRow = 20
+	// chartTTL is how long a resolved chart is kept; chartRetry how long a
+	// failed one is, so a struggling Apple is asked at most once a minute.
+	chartTTL   = 4 * time.Hour
+	chartRetry = time.Minute
+)
+
+// ChartShow is a show in a Popular row. No artwork: a client would have to
+// load it from Apple. PodcastID is the viewer's own subscription to it, when
+// they have one.
+type ChartShow struct {
+	Title      string `json:"title"`
+	Author     string `json:"author"`
+	FeedURL    string `json:"feed_url"`
+	Genre      string `json:"genre"`
+	Explicit   bool   `json:"explicit"`
+	Subscribed bool   `json:"subscribed"`
+	PodcastID  int64  `json:"podcast_id,omitempty"`
+}
+
+type chartEntry struct {
+	shows []ChartShow
+	err   error
+	at    time.Time
+	ttl   time.Duration
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// Chart is genre's Popular row as v sees it: Apple's chart order, explicit
+// shows left out for a viewer who may not see them, each show marked when v
+// subscribes to it, at most ChartRow.
+func (s *Service) Chart(ctx context.Context, v Viewer, genre int) ([]ChartShow, error) {
+	if !s.Search {
+		return nil, ErrSearchOff
+	}
+	if _, ok := GenreByID(genre); !ok {
+		return nil, ErrUnknownGenre
+	}
+	shows, err := s.chart(ctx, genre)
+	if err != nil {
+		return nil, err
+	}
+	subs, err := s.Store.SubscribedFeeds(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	out := []ChartShow{}
+	for _, c := range shows {
+		if c.Explicit && v.NoExplicit {
+			continue
+		}
+		if id, ok := subs[c.FeedURL]; ok {
+			c.Subscribed, c.PodcastID = true, id
+		}
+		out = append(out, c)
+		if len(out) == ChartRow {
+			break
+		}
+	}
+	return out, nil
+}
+
+// chart is genre's resolved chart for everyone, from the cache while it is
+// fresh. A failure is kept for chartRetry and never replaces a good chart
+// another request has just kept.
+func (s *Service) chart(ctx context.Context, genre int) ([]ChartShow, error) {
+	s.chartMu.Lock()
+	if e, ok := s.charts[genre]; ok && s.now().Sub(e.at) < e.ttl {
+		s.chartMu.Unlock()
+		return e.shows, e.err
+	}
+	s.chartMu.Unlock()
+
+	shows, err := s.fetchChart(ctx, genre)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		// The caller left: say nothing about Apple, and keep nothing.
+		return nil, ctx.Err()
+	}
+	ttl := chartTTL
+	if err != nil {
+		shows, ttl = nil, chartRetry
+	}
+	s.chartMu.Lock()
+	defer s.chartMu.Unlock()
+	if s.charts == nil {
+		s.charts = map[int]chartEntry{}
+	}
+	if cur, ok := s.charts[genre]; ok && err != nil && cur.err == nil && s.now().Sub(cur.at) < cur.ttl {
+		return cur.shows, nil
+	}
+	s.charts[genre] = chartEntry{shows: shows, err: err, at: s.now(), ttl: ttl}
+	return shows, err
+}
+
+// fetchChart asks Apple for genre's top podcasts, then looks their feed URLs
+// up in one request. Only the genre id and the shows' Apple ids are sent.
+func (s *Service) fetchChart(ctx context.Context, genre int) ([]ChartShow, error) {
+	var chart struct {
+		Feed struct {
+			Entry json.RawMessage `json:"entry"`
+		} `json:"feed"`
+	}
+	loc := fmt.Sprintf("%s/limit=%d/genre=%d/json", strings.TrimRight(s.ChartURL, "/"), chartFetch, genre)
+	if err := s.getJSON(ctx, loc, &chart); err != nil {
+		return nil, fmt.Errorf("chart: %w", err)
+	}
+	type entry struct {
+		ID struct {
+			Attributes struct {
+				ID string `json:"im:id"`
+			} `json:"attributes"`
+		} `json:"id"`
+	}
+	var entries []entry
+	// One entry comes as an object, not a list of one.
+	if raw := strings.TrimSpace(string(chart.Feed.Entry)); strings.HasPrefix(raw, "{") {
+		var e entry
+		if err := json.Unmarshal(chart.Feed.Entry, &e); err != nil {
+			return nil, fmt.Errorf("chart: %w", err)
+		}
+		entries = []entry{e}
+	} else if raw != "" && raw != "null" {
+		if err := json.Unmarshal(chart.Feed.Entry, &entries); err != nil {
+			return nil, fmt.Errorf("chart: %w", err)
+		}
+	}
+	var ids []string
+	seen := map[int64]bool{}
+	for _, e := range entries {
+		id, err := strconv.ParseInt(e.ID.Attributes.ID, 10, 64)
+		if err != nil || id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, strconv.FormatInt(id, 10))
+		if len(ids) == chartFetch {
+			break
+		}
+	}
+	if len(ids) == 0 {
+		return []ChartShow{}, nil
+	}
+	var found struct {
+		Results []struct {
+			CollectionID           int64  `json:"collectionId"`
+			CollectionName         string `json:"collectionName"`
+			ArtistName             string `json:"artistName"`
+			FeedURL                string `json:"feedUrl"`
+			PrimaryGenreName       string `json:"primaryGenreName"`
+			CollectionExplicitness string `json:"collectionExplicitness"`
+		} `json:"results"`
+	}
+	q := url.Values{"id": {strings.Join(ids, ",")}, "entity": {"podcast"}}
+	if err := s.getJSON(ctx, s.LookupURL+"?"+q.Encode(), &found); err != nil {
+		return nil, fmt.Errorf("lookup: %w", err)
+	}
+	byID := map[string]ChartShow{}
+	for _, r := range found.Results {
+		feed := feedKey(httpURL(r.FeedURL))
+		if feed == "" || r.CollectionID <= 0 {
+			continue
+		}
+		byID[strconv.FormatInt(r.CollectionID, 10)] = ChartShow{Title: clip(clean(r.CollectionName), maxTitle), Author: clip(clean(r.ArtistName), maxTitle),
+			FeedURL: feed, Genre: clip(clean(r.PrimaryGenreName), 100), Explicit: strings.EqualFold(r.CollectionExplicitness, "explicit")}
+	}
+	out := []ChartShow{}
+	feeds := map[string]bool{}
+	for _, id := range ids { // the chart's order
+		if c, ok := byID[id]; ok && !feeds[c.FeedURL] {
+			feeds[c.FeedURL] = true
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// feedKey is a feed URL as Subscribe stores it, so a chart show matches the
+// viewer's subscription to it.
+func feedKey(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	u.Fragment = ""
+	return u.String()
+}
+
+// getJSON reads a JSON answer from Apple into into, at most 2 MB.
+func (s *Service) getJSON(ctx context.Context, loc string, into any) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, loc, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", s.UserAgent)
+	resp, err := s.Client.Do(req)
+	if err != nil {
+		return errors.New(reason(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("answered %d", resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(into)
+}
+
+// Categories are the genres v picked, in the order picked, and whether v has
+// chosen at all (picking none is a choice).
+func (s *Service) Categories(ctx context.Context, v Viewer) ([]int, bool, error) {
+	ids, chosen, err := s.Store.Categories(ctx, v.UserID)
+	if err != nil {
+		return nil, false, err
+	}
+	out := []int{}
+	for _, id := range ids {
+		if _, ok := GenreByID(id); ok { // a genre since dropped from the list is skipped
+			out = append(out, id)
+		}
+	}
+	return out, chosen, nil
+}
+
+// SetCategories saves v's picked genres, each once, in the order given.
+// ErrUnknownGenre for an id that is not one of Genres; nothing is saved then.
+func (s *Service) SetCategories(ctx context.Context, v Viewer, ids []int) ([]int, error) {
+	out := []int{}
+	seen := map[int]bool{}
+	for _, id := range ids {
+		if _, ok := GenreByID(id); !ok {
+			return nil, ErrUnknownGenre
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out, s.Store.SetCategories(ctx, v.UserID, out)
+}

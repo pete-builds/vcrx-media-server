@@ -64,13 +64,21 @@ Each item says what was asked, what exists today, and the shape of the work, so 
 
 **Shape of the work:** web and TV. Web: a More menu in the top bar holding Podcasts, Audiobooks (the audiobook libraries) and Live Music, so the bar keeps Home, the video and music libraries, IPTV and (for admins) Activity; the phone's More sheet keeps them as now. TV: one More entry in the rail that opens a small page of those three, each with its icon; Back returns to the rail on More. The More entry shows only when at least one of the three is on for the user, and goes straight to the section when only one is. Keep `drawTabs`' behaviour and the web smoke's nav checks, updated for the new place.
 
-### 9. Podcast and audiobook dashboards on the Android phone
+### 9. Podcast and audiobook dashboards on the Android phone (slice 1 built)
 
 **Asked (later the same evening):** dashboards for podcasts and audiobooks in the phone app, a podcast search, and popular podcasts by category, with the categories each user picks.
 
 **Today:** the phone's Podcasts screen (`android/.../ui/PodcastScreens.kt`, `PodcastsScreen`) lists new episodes and your shows; adding a show is by feed URL or, when the server has `podcasts.search` on, by name through Apple's directory (`server/internal/podcasts/search.go`, which already reads each result's genre). Audiobooks (`ui/AudiobookScreens.kt`, `AudiobooksScreen`) is a grid of books.
 
 **Shape of the work:** server first, then the phone. Podcasts: a dashboard of Continue listening (episodes part way), New episodes, Your shows, then Popular rows for the categories this person picked, from Apple's public podcast charts by genre (not yet checked: which Apple endpoint still serves a chart per genre; confirm before building), fetched by the server and kept a few hours (the phone never contacts Apple, as with search today), each show one tap from subscribing; a search box at the top. The categories are a per-person setting (Comedy, News, True Crime, Sports, Music, Technology and the rest of Apple's top-level genres), chosen on first open and changeable later. Only when `podcasts.search` is on, since it sends requests to Apple. Audiobooks: Continue listening, Recently added, then by author or series. The web app can share the server routes later.
+
+**Slice 1 (built, phone and server):**
+
+- **Pick categories.** The first time someone opens Podcasts on the phone (with `podcasts.search` on), they pick the categories they care about from Apple's 19 top-level podcast genres, or skip; Categories on the Popular tab changes them later. Picks are each person's own, kept on the server (`GET`/`PUT /api/v1/podcasts/categories`), so profiles sharing a phone keep their own.
+- **Popular rows.** The Podcasts screen's Popular tab shows a "Popular in <category>" row for each pick, in the order picked, up to 20 shows each from Apple's top podcasts chart for that genre (`GET /api/v1/podcasts/charts/{genre_id}`; the server fetches the chart, kept 4 hours, and leaves out shows Apple marks explicit for a kids profile). Each show is one tap from subscribing, and then reads Subscribed and opens the show.
+- **Search on top.** A search box sits at the top of the Podcasts screen and searches Apple's directory by name through the server, as Add podcast already did, each result one tap from subscribing.
+
+**Still to build:** Continue listening (episodes part way) at the top of Podcasts, the audiobooks dashboard (Continue listening, Recently added, by author or series), and the same on the web app, which can share these routes.
 
 ## Asked for earlier (Pete, 2026-11-03)
 

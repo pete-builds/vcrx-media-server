@@ -30,6 +30,9 @@ func (s *Server) podcastRoutes() []route {
 		{"POST", "/api/v1/podcasts", accounts, s.podcastSubscribe},
 		{"GET", "/api/v1/podcasts/new", accounts, s.podcastNew},
 		{"GET", "/api/v1/podcasts/search", accounts, s.podcastSearch},
+		{"GET", "/api/v1/podcasts/categories", accounts, s.podcastCategories},
+		{"PUT", "/api/v1/podcasts/categories", accounts, s.podcastSetCategories},
+		{"GET", "/api/v1/podcasts/charts/{genre_id}", accounts, s.podcastChart},
 		{"GET", "/api/v1/podcasts/opml", accounts, s.podcastExport},
 		{"POST", "/api/v1/podcasts/opml", accounts, s.podcastImport},
 		{"GET", "/api/v1/podcasts/shows/{podcast_id}", accounts, s.podcastShow},
@@ -165,6 +168,85 @@ func (s *Server) podcastSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": res})
+}
+
+// podcastSearchGate answers 404 search_off while podcasts.search is off:
+// search, the categories and the Popular rows all send requests to Apple.
+func (s *Server) podcastSearchGate(w http.ResponseWriter) bool {
+	if !s.podcastGate(w) {
+		return false
+	}
+	if !s.Podcasts.Service.Search {
+		writeError(w, http.StatusNotFound, "search_off", "Podcast search is off on this server: add a show by its feed URL.")
+		return false
+	}
+	return true
+}
+
+// writeCategories answers with every category, the caller's picks and
+// whether they have chosen yet.
+func writeCategories(w http.ResponseWriter, picked []int, chosen bool) {
+	writeJSON(w, http.StatusOK, map[string]any{"categories": podcasts.Genres, "picked": picked, "chosen": chosen})
+}
+
+func (s *Server) podcastCategories(w http.ResponseWriter, r *http.Request) {
+	if !s.podcastSearchGate(w) {
+		return
+	}
+	picked, chosen, err := s.Podcasts.Service.Categories(r.Context(), podcastViewer(r))
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeCategories(w, picked, chosen)
+}
+
+func (s *Server) podcastSetCategories(w http.ResponseWriter, r *http.Request) {
+	if !s.podcastSearchGate(w) {
+		return
+	}
+	var body struct {
+		Picked *[]int `json:"picked"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	if body.Picked == nil || len(*body.Picked) > 2*len(podcasts.Genres) {
+		writeError(w, http.StatusBadRequest, "bad_request", "picked is a list of category ids from GET /api/v1/podcasts/categories.")
+		return
+	}
+	picked, err := s.Podcasts.Service.SetCategories(r.Context(), podcastViewer(r), *body.Picked)
+	if errors.Is(err, podcasts.ErrUnknownGenre) {
+		writeError(w, http.StatusBadRequest, "unknown_category", "That is not one of the podcast categories.")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeCategories(w, picked, true)
+}
+
+func (s *Server) podcastChart(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r, "genre_id")
+	if !ok || !s.podcastSearchGate(w) {
+		return
+	}
+	g, known := podcasts.GenreByID(int(min(id, 1<<30)))
+	if !known {
+		writeError(w, http.StatusNotFound, "not_found", "Not a podcast category.")
+		return
+	}
+	shows, err := s.Podcasts.Service.Chart(r.Context(), podcastViewer(r), g.ID)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return
+		}
+		s.Log.Warn("podcasts: chart failed", "genre", g.ID, "err", err)
+		writeError(w, http.StatusBadGateway, "chart_failed", "Apple's podcast charts did not answer. Try again later.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"category": g, "shows": shows})
 }
 
 func (s *Server) podcastExport(w http.ResponseWriter, r *http.Request) {

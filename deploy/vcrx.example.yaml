@@ -97,7 +97,9 @@ server_name: VCRX
 # Podcasts: accounts and household profiles subscribe to RSS feeds by URL or
 # OPML, and the server fetches them (only from public internet addresses) and
 # plays episodes through itself. Off by default. search sends what someone
-# types into podcast search to Apple's iTunes Search API, also off by default.
+# types into podcast search to Apple's iTunes Search API, and asks Apple's
+# podcast charts for the categories people pick (the phone's Popular rows),
+# also off by default.
 # See docs/SECURITY-AND-PRIVACY.md for what podcasts send where.
 #podcasts:
 #  enabled: true

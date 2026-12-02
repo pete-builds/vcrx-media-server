@@ -383,7 +383,10 @@ paths:
                           household profile, never an invited device or a linked server. Show the Podcasts page.
                       podcast_search:
                         type: boolean
-                        description: Podcast search (podcasts.search) is on, so GET /api/v1/podcasts/search answers. Off, add shows by feed URL.
+                        description: >-
+                          Podcast search (podcasts.search) is on, so GET /api/v1/podcasts/search answers, and so do the
+                          categories and Popular rows (/api/v1/podcasts/categories, /api/v1/podcasts/charts/{genre_id}).
+                          Off, add shows by feed URL.
                       live_music_archive:
                         type: boolean
                         description: >-
@@ -3145,6 +3148,86 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /api/v1/podcasts/categories:
+    get:
+      operationId: podcastCategories
+      summary: >-
+        The podcast categories (Apple's top-level podcast genres) a person can pick for their Popular rows, the ones
+        the caller picked, in the order picked, and whether they have chosen yet (picking none is a choice; a client
+        asks on first open while chosen is false). Each account and household profile has its own. Only when
+        podcasts.search is on; off, 404 search_off.
+      responses:
+        "200":
+          description: The categories and the caller's picks.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PodcastCategories" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: podcastSetCategories
+      summary: >-
+        Save the caller's picked categories, replacing what was there; an empty list is a choice of none. Each id must
+        be one GET lists (400 unknown_category otherwise, and nothing is saved); a repeated id is kept once. Only when
+        podcasts.search is on; off, 404 search_off.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [picked]
+              properties:
+                picked: { type: array, maxItems: 38, items: { type: integer }, description: Category ids, in the order to show their rows. }
+      responses:
+        "200":
+          description: Saved; the categories and the caller's picks, as GET answers.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PodcastCategories" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/podcasts/charts/{genre_id}:
+    get:
+      operationId: podcastChart
+      summary: >-
+        A category's Popular row: Apple's top podcasts chart for that genre, in chart order, at most 20 shows. The server
+        asks Apple for the chart (sending the genre id) and then for the shows' feed URLs (sending their Apple ids), and
+        keeps the answer for everyone for 4 hours (a failure for a minute); clients never contact Apple, and shows carry
+        no artwork. A profile under a content rating ceiling below R does not see shows Apple marks explicit. subscribed
+        and podcast_id are the caller's own subscription to the show, matched by feed URL. 404 for an id GET
+        /api/v1/podcasts/categories does not list, 502 chart_failed when Apple does not answer. Only when
+        podcasts.search is on; off, 404 search_off.
+      parameters:
+        - { name: genre_id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: The row.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [category, shows]
+                properties:
+                  category: { $ref: "#/components/schemas/PodcastCategory" }
+                  shows:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      required: [title, feed_url, subscribed]
+                      properties:
+                        title: { type: string }
+                        author: { type: string }
+                        feed_url: { type: string, description: Subscribe with POST /api/v1/podcasts and this URL. }
+                        genre: { type: string }
+                        explicit: { type: boolean }
+                        subscribed: { type: boolean, description: The caller subscribes to this show. }
+                        podcast_id: { type: integer, description: "The caller's show, for /api/v1/podcasts/shows/{id}; only when subscribed." }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /api/v1/podcasts/opml:
     get:
       operationId: podcastExportOPML
@@ -3602,6 +3685,19 @@ components:
         subscribed_at: { type: integer, description: Unix milliseconds. }
         refreshed_at: { type: [integer, "null"], description: When the feed was last read successfully, Unix milliseconds. }
         last_error: { type: [string, "null"], description: Why the last read failed; null when it worked. }
+    PodcastCategory:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: integer, description: "Apple's podcast genre id, for /api/v1/podcasts/charts/{genre_id}." }
+        name: { type: string }
+    PodcastCategories:
+      type: object
+      required: [categories, picked, chosen]
+      properties:
+        categories: { type: array, items: { $ref: "#/components/schemas/PodcastCategory" }, description: Every category, by name. }
+        picked: { type: array, items: { type: integer }, description: "The caller's category ids, in the order picked." }
+        chosen: { type: boolean, description: The caller has picked (perhaps none); false until they do. }
     PodcastResult:
       type: object
       required: [podcast]
