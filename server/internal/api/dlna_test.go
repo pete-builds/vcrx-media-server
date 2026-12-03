@@ -41,6 +41,9 @@ func TestAdminDLNASettings(t *testing.T) {
 		{"enabled": false, "port": 4000},
 		{"enabled": false, "port": 4000, "library_ids": nil},
 		{"port": 4000, "library_ids": []int64{movies}},
+		// So must the port (0 follows the default), so no save drops an override.
+		{"enabled": false, "library_ids": []int64{movies}},
+		{"enabled": false, "port": nil, "library_ids": []int64{movies}},
 	} {
 		if r := f.do("PUT", "/api/v1/admin/dlna", f.adminTok, body); r.code != http.StatusBadRequest {
 			t.Errorf("PUT %v: %d %s, want 400", body, r.code, r.body)

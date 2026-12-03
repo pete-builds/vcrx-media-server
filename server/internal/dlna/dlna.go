@@ -519,7 +519,10 @@ func fingerprint(ctx context.Context, db *sql.DB) (string, error) {
 	for _, t := range []string{"items", "media_versions", "music_artists", "music_albums", "music_tracks", "audiobook_books", "audiobook_files"} {
 		q += ` || '|' || ` + part(t)
 	}
-	q += ` || '|' || IFNULL((SELECT MAX(a.updated_at) FROM artwork a JOIN items i ON i.id = a.item_id WHERE i.library_id IN ` + shared + `), 0)`
+	// Artwork by count as well as newest change: replacing a poster deletes
+	// the old row without touching the item, and only the count sees that.
+	q += ` || '|' || (SELECT COUNT(*) || ',' || IFNULL(MAX(a.updated_at), 0) FROM artwork a JOIN items i ON i.id = a.item_id WHERE i.library_id IN ` +
+		shared + `)`
 	var fp string
 	err := db.QueryRowContext(ctx, q).Scan(&fp)
 	return fp, err

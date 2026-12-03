@@ -32,26 +32,17 @@ export async function dlnaTab(body) {
           ? `TCP, set here (${st.default_port} by default). `
           : `TCP, the default (dlna.port in vcrx.yaml). `,
         `Discovery always uses UDP ${st.ssdp_port}, which DLNA fixes.`)),
-      h("div", {}, h("button", { class: "btn btn-primary", type: "submit" }, "Save")));
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const n = Number(port.value);
-      if (!Number.isInteger(n) || n < 1024 || n > 65535) {
-        saveError = "The port must be a whole number from 1024 to 65535.";
-        draw();
-        return;
-      }
-      if (n === st.main_port) {
-        saveError = `Port ${n} is the main server's port; DLNA needs a port of its own.`;
-        draw();
-        return;
-      }
+      h("div", { class: "dlna-actions" }, h("button", { class: "btn btn-primary", type: "submit" }, "Save"),
+        st.configured_port ? h("button", { class: "btn dlna-use-default", type: "button" }, `Use the default port (${st.default_port})`) : null));
+    // The port as the page showed it: a save that leaves the field alone
+    // sends back exactly what was stored (0 is "follow dlna.port"), so an
+    // unrelated save never drops or adds an override. Only typing changes it,
+    // and Use the default port goes back to following vcrx.yaml.
+    const shown = port.value;
+    const save = async (portToSend) => {
       try {
-        // A port is stored only when the admin picked one: an untouched or
-        // default port stays 0, which keeps following dlna.port in vcrx.yaml.
-        const keep = (n === st.port && !st.configured_port) || n === st.default_port;
         st = await api("/admin/dlna", { method: "PUT",
-          body: { enabled: enabled.checked, port: keep ? 0 : n, library_ids: ticks.filter((t) => t.box.checked).map((t) => t.l.id) } });
+          body: { enabled: enabled.checked, port: portToSend, library_ids: ticks.filter((t) => t.box.checked).map((t) => t.l.id) } });
         saveError = "";
         toast(st.enabled ? "DLNA on" : "DLNA off");
       } catch (err) {
@@ -63,6 +54,27 @@ export async function dlnaTab(body) {
         }
       }
       draw();
+    };
+    const useDefault = form.querySelector(".dlna-use-default");
+    if (useDefault) useDefault.addEventListener("click", () => save(0));
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (port.value === shown) {
+        await save(st.configured_port);
+        return;
+      }
+      const n = Number(port.value);
+      if (!Number.isInteger(n) || n < 1024 || n > 65535) {
+        saveError = "The port must be a whole number from 1024 to 65535.";
+        draw();
+        return;
+      }
+      if (n === st.main_port) {
+        saveError = `Port ${n} is the main server's port; DLNA needs a port of its own.`;
+        draw();
+        return;
+      }
+      await save(n);
     });
     const problem = saveError || st.error;
     body.replaceChildren(h("section", { class: "section dlna" },

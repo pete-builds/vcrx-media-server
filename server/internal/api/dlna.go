@@ -29,21 +29,23 @@ func (s *Server) adminSetDLNA(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "DLNA is not available on this server.")
 		return
 	}
-	// enabled and library_ids are required: a client that leaves the list
-	// out must not untick every library by accident. [] unticks them all.
+	// Every field is required: a client that leaves the list out must not
+	// untick every library, nor one that leaves the port out drop an
+	// override, by accident. [] unticks them all; port 0 follows the default.
 	var in struct {
 		Enabled    *bool    `json:"enabled"`
-		Port       int      `json:"port"`
+		Port       *int     `json:"port"`
 		LibraryIDs *[]int64 `json:"library_ids"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Enabled == nil || in.LibraryIDs == nil || *in.LibraryIDs == nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "enabled and library_ids are required; send [] to share no library.")
+	if in.Enabled == nil || in.Port == nil || in.LibraryIDs == nil || *in.LibraryIDs == nil {
+		writeError(w, http.StatusBadRequest, "bad_request",
+			"enabled, port and library_ids are required; send port 0 to follow the default and [] to share no library.")
 		return
 	}
-	err := s.DLNA.Save(r.Context(), dlna.Settings{Enabled: *in.Enabled, Port: in.Port, LibraryIDs: *in.LibraryIDs})
+	err := s.DLNA.Save(r.Context(), dlna.Settings{Enabled: *in.Enabled, Port: *in.Port, LibraryIDs: *in.LibraryIDs})
 	var bad *dlna.BadRequestError
 	var unavailable *dlna.UnavailableError
 	switch {

@@ -137,6 +137,32 @@ func TestUpdateIDFollowsTheLibraries(t *testing.T) {
 	if third := updateID(); third != second {
 		t.Errorf("a change in an unshared library moved the id from %s to %s", second, third)
 	}
+	// Artwork: a new poster in a shared library moves it; so does a poster
+	// row deleted without touching its item (the newest change stays the
+	// same, only the count drops); an unshared library's posters do not.
+	step := func(what, q string, args ...any) string {
+		t.Helper()
+		before := updateID()
+		if _, err := f.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+		f.s.Changed()
+		after := updateID()
+		t.Logf("%s: %s -> %s", what, before, after)
+		return map[bool]string{true: "moved", false: "same"}[after != before]
+	}
+	if got := step("new poster, shared", `UPDATE artwork SET updated_at = 50 WHERE item_id = ?`, movieItem); got != "moved" {
+		t.Error("a changed poster in a shared library left SystemUpdateID alone")
+	}
+	if got := step("poster deleted, shared", `DELETE FROM artwork WHERE item_id = ?`, showItem); got != "moved" {
+		t.Error("a poster deleted in a shared library left SystemUpdateID alone")
+	}
+	if got := step("new poster, unshared", `UPDATE artwork SET updated_at = 999 WHERE item_id = ?`, privateItem); got != "same" {
+		t.Error("a poster in an unshared library moved SystemUpdateID")
+	}
+	if got := step("poster deleted, unshared", `DELETE FROM artwork WHERE item_id = ?`, privateItem); got != "same" {
+		t.Error("a poster deleted in an unshared library moved SystemUpdateID")
+	}
 }
 
 // A reply waiting out its MX delay is sent with the port in force when it

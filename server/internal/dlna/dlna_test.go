@@ -93,6 +93,25 @@ func TestClientAllowed(t *testing.T) {
 			t.Errorf("clientAllowed(%s) = %v, want %v", addr, got, want)
 		}
 	}
+	// A /31 (point to point, RFC 3021) and a /32 have no network or
+	// broadcast address: both of their addresses are peers.
+	for _, c := range []struct {
+		prefix string
+		bits   int
+		peer   string
+	}{{"192.168.1.20", 31, "192.168.1.21"}, {"192.168.1.20", 31, "192.168.1.20"}, {"192.168.1.20", 32, "192.168.1.20"}} {
+		small := []Iface{{Prefix: netip.PrefixFrom(netip.MustParseAddr(c.prefix), c.bits).Masked()}}
+		if !clientAllowed(small, netip.MustParseAddr(c.peer), false) {
+			t.Errorf("%s under /%d refused", c.peer, c.bits)
+		}
+	}
+	// /30 still has both: .20 is the network, .23 the broadcast.
+	thirty := []Iface{{Prefix: netip.PrefixFrom(netip.MustParseAddr("192.168.1.20"), 30)}}
+	for addr, want := range map[string]bool{"192.168.1.20": false, "192.168.1.21": true, "192.168.1.22": true, "192.168.1.23": false} {
+		if got := clientAllowed(thirty, netip.MustParseAddr(addr), false); got != want {
+			t.Errorf("%s under /30: %v, want %v", addr, got, want)
+		}
+	}
 	// Even a chosen interface whose subnet covers loopback or Tailscale
 	// never lets those in.
 	odd := []Iface{{Prefix: netip.MustParsePrefix("0.0.0.0/0")}}

@@ -159,7 +159,11 @@ func clientAllowed(ifaces []Iface, a netip.Addr, allowLoopback bool) bool {
 		if f.Prefix.Contains(a) {
 			// Never the subnet's own or broadcast address: a search
 			// "from" the broadcast address would be answered to every
-			// device on the LAN.
+			// device on the LAN. A /31 or /32 has neither (RFC 3021):
+			// both of its addresses are hosts.
+			if f.Prefix.Bits() > 30 {
+				return true
+			}
 			return a != f.Prefix.Masked().Addr() && a != broadcast(f.Prefix)
 		}
 	}

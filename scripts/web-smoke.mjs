@@ -1642,38 +1642,49 @@ async function hlsMSE(evaluate, ids) {
 // "Who's watching?" on a phone: a kid's profile with a PIN refuses a wrong
 // PIN on the pad and opens with the right one; back on the admin, reached
 // from the kid, it asks for the password. Leaves the browser as the admin.
-// Settings > DLNA: a save that leaves the port alone stores none (0), so the
-// port keeps following dlna.port in vcrx.yaml; a typed port is stored, and
-// typing the default again goes back to following it. The page also names
-// the network DLNA would use. DLNA stays off: nothing is bound.
+// Settings > DLNA: a save that leaves the port field alone sends back exactly
+// what was stored, so an unrelated save never adds or drops an override (even
+// one equal to the default); typing a port stores it; Use the default port
+// goes back to following dlna.port in vcrx.yaml (0). The page also names the
+// network DLNA would use. DLNA stays off: nothing is bound.
 async function dlnaSettings(s, evaluate) {
-  console.log("settings: DLNA stores a port only when one is typed");
+  console.log("settings: DLNA keeps the stored port unless one is typed or the default chosen");
   await s("Page.navigate", { url: `${base}/#/settings/dlna` });
   const r = await evaluate(`
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const wait = async (sel) => { for (let i = 0; i < 40 && !document.querySelector(sel); i++) await sleep(150); return document.querySelector(sel); };
     const status = () => fetch("/api/v1/admin/dlna").then((r) => r.json());
-    const save = async (port) => {
+    const press = async (sel, port) => {
       const input = await wait(".dlna-form input[name=port]");
       if (!input) return null;
       if (port !== undefined) input.value = String(port);
       const before = document.querySelector(".dlna-form");
-      document.querySelector(".dlna-form button[type=submit]").click();
+      const button = document.querySelector(sel);
+      if (!button) return { missing: sel };
+      button.click();
       for (let i = 0; i < 40 && document.querySelector(".dlna-form") === before; i++) await sleep(150);
       return status();
     };
+    const save = (port) => press(".dlna-form button[type=submit]", port);
     const first = await status();
-    const untouched = await save();
-    if (!untouched) return { why: "no DLNA form" };
-    const typed = await save(first.default_port + 7);
-    const back = await save(first.default_port);
-    return { enabled: untouched.enabled, untouched: untouched.configured_port, typed: typed.configured_port, back: back.configured_port,
-      want: first.default_port + 7, network: !!document.querySelector(".dlna-interfaces") };`);
+    const d = first.default_port;
+    const steps = [];
+    const step = async (what, p) => { if (!p) return false; steps.push([what, p.missing ? "no " + p.missing : p.configured_port]); return true; };
+    if (!(await step("untouched", await save()))) return { why: "no DLNA form" };
+    await step("typed", await save(d + 7));
+    await step("untouched again", await save());
+    await step("typed the default", await save(d));
+    await step("untouched with an override equal to the default", await save());
+    await step("use the default", await press(".dlna-use-default"));
+    return { d, enabled: (await status()).enabled, steps, network: !!document.querySelector(".dlna-interfaces") };`);
   if (r.why) return fail("dlna", r.why);
-  if (r.enabled) fail("dlna", "the save turned DLNA on");
-  if (r.untouched !== 0) fail("dlna", `a save that left the port alone stored ${r.untouched}`);
-  if (r.typed !== r.want) fail("dlna", `a typed port ${r.want} was stored as ${r.typed}`);
-  if (r.back !== 0) fail("dlna", `typing the default again stored ${r.back}`);
+  if (r.enabled) fail("dlna", "a save turned DLNA on");
+  const want = [["untouched", 0], ["typed", r.d + 7], ["untouched again", r.d + 7], ["typed the default", r.d],
+    ["untouched with an override equal to the default", r.d], ["use the default", 0]];
+  for (const [i, [what, port]] of want.entries()) {
+    const got = r.steps[i];
+    if (!got || got[1] !== port) fail("dlna", `${what}: stored ${got ? got[1] : "nothing"}, want ${port}`);
+  }
   if (!r.network) fail("dlna", "the page does not say which network DLNA uses");
 }
 
