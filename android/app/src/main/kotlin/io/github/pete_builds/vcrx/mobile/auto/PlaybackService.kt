@@ -13,6 +13,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -26,6 +27,8 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.pete_builds.vcrx.mobile.AppGraph
+import io.github.pete_builds.vcrx.mobile.dlna.DlnaRoutingDataSource
+import io.github.pete_builds.vcrx.mobile.dlna.DlnaUri
 import io.github.pete_builds.vcrx.mobile.graph
 import io.github.pete_builds.vcrx.mobile.music.BookSeek
 import io.github.pete_builds.vcrx.mobile.music.BookSpan
@@ -137,7 +140,16 @@ class PlaybackService : MediaLibraryService() {
         app = graph
         refreshStreamOnly()
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(app.downloads.readingFactory { trackListens.dataSource(bookListens.dataSource(it)) }))
+            // Files from other media servers on the home network go through the DLNA
+            // client (no VCRX sign-in or headers); everything else as before.
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(
+                    DlnaRoutingDataSource.Factory(
+                        app.downloads.readingFactory { trackListens.dataSource(bookListens.dataSource(it)) },
+                        OkHttpDataSource.Factory(app.dlnaHttp),
+                    ),
+                ),
+            )
             .setAudioAttributes(attributes(AudioKind.Music), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -539,7 +551,7 @@ class PlaybackService : MediaLibraryService() {
             endListen()
             closeUnplayed()
             refreshStreamOnly()
-            val r = resolve(idsFor(mediaItems), startIndex)
+            val r = dlnaQueue(mediaItems, startIndex) ?: resolve(idsFor(mediaItems), startIndex)
             apply(r)
             val position = r.positionMs ?: if (r.index == startIndex) startPositionMs else C.TIME_UNSET
             MediaSession.MediaItemsWithStartPosition(r.items, r.index.coerceAtLeast(0), position)
@@ -550,7 +562,7 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> = scope.future {
-            resolve(idsFor(mediaItems), 0).items.toMutableList()
+            (dlnaQueue(mediaItems, 0) ?: resolve(idsFor(mediaItems), 0)).items.toMutableList()
         }
     }
 
@@ -864,6 +876,37 @@ class PlaybackService : MediaLibraryService() {
         return Resolved(items, tracks.indexOfFirst { it.n == n }.coerceAtLeast(0))
     }
 
+    /**
+     * Files from a media server on the home network, as the Home network
+     * screens queue them: each id carries the file's address, which must
+     * still be a LAN address ([BrowseId.parse]), and the title, artist and
+     * album come from the request. No listen opens in Activity and no place
+     * is saved (they are not VCRX items), and no artwork is fetched for the
+     * notification. Null when [items] are not all such files.
+     */
+    private fun dlnaQueue(items: List<MediaItem>, startIndex: Int): Resolved? {
+        if (items.isEmpty()) return null
+        val urls = items.map { (BrowseId.parse(it.mediaId) as? BrowseId.DlnaTrack)?.url ?: return null }
+        val queue = items.zip(urls).take(MAX_DLNA_QUEUE).map { (asked, url) ->
+            val m = asked.mediaMetadata
+            MediaItem.Builder()
+                .setMediaId(BrowseId.dlnaTrack(url))
+                .setUri(Uri.parse(DlnaUri.wrap(url) ?: return null))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(m.title?.toString()?.take(200) ?: "Untitled")
+                        .setArtist(m.artist?.toString()?.take(120))
+                        .setAlbumTitle(m.albumTitle?.toString()?.take(120))
+                        .setIsBrowsable(false)
+                        .setIsPlayable(true)
+                        .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                        .build(),
+                )
+                .build()
+        }
+        return Resolved(queue, startIndex.coerceIn(0, queue.lastIndex))
+    }
+
     private fun item(trackId: Long, title: String, artist: String, album: String, albumId: Long, path: String, cacheKey: String?): MediaItem {
         val art = ArtworkProvider.uri(this, ArtRef(ArtRef.ALBUM, albumId))
         return MediaItem.Builder()
@@ -975,6 +1018,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        /** The most home network files one queue holds: a folder's audio, from where the press was. */
+        const val MAX_DLNA_QUEUE = 1_000
+
         const val EXTRA_TRACK_ID = "vcrx.track_id"
         const val EXTRA_BOOK_ID = "vcrx.book_id"
         const val EXTRA_FILE_ID = "vcrx.file_id"

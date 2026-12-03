@@ -71,6 +71,7 @@ import io.github.pete_builds.vcrx.tv.ui.theme.Motion
 import io.github.pete_builds.vcrx.tv.ui.theme.Surfaces
 import io.github.pete_builds.vcrx.tv.ui.theme.White
 import io.github.pete_builds.vcrx.tv.ui.audiobooks.AudiobookSection
+import io.github.pete_builds.vcrx.tv.ui.dlna.DlnaSection
 import io.github.pete_builds.vcrx.tv.ui.music.MusicSection
 import io.github.pete_builds.vcrx.tv.ui.lma.LmaSection
 import io.github.pete_builds.vcrx.tv.ui.podcasts.PodcastsSection
@@ -84,6 +85,7 @@ const val ACTIVITY = "activity"
 const val LIVE = "live"
 const val PODCASTS = "podcasts"
 const val LIVE_MUSIC = "lma"
+const val HOME_NETWORK = "dlna"
 fun librarySection(id: Long) = "library:$id"
 
 /**
@@ -123,6 +125,14 @@ class BrowseViewModel(private val graph: AppGraph) : ViewModel() {
     var liveMusic by mutableStateOf(false)
         private set
 
+    /**
+     * Home network (other DLNA media servers) in the rail: for an account or a
+     * profile once the server has said who this is; an invited device is a
+     * guest of VCRX only.
+     */
+    var homeNetwork by mutableStateOf(false)
+        private set
+
     init {
         loadLibraries()
         viewModelScope.launch {
@@ -135,6 +145,7 @@ class BrowseViewModel(private val graph: AppGraph) : ViewModel() {
             liveTv = me?.liveTv ?: false
             podcasts = me?.podcasts ?: false
             liveMusic = me?.liveMusicArchive ?: false
+            homeNetwork = me != null && me.kind != "token"
         }
     }
 
@@ -203,8 +214,8 @@ fun BrowseScreen() {
     var anyFocus by remember { mutableStateOf(false) }
 
     val libraries = (vm.libraries as? LoadState.Ready)?.value.orEmpty()
-    // Podcasts, audiobooks and Live Music sit under More once there are two of them (RailMore).
-    val more = RailMore.places(libraries, vm.podcasts, vm.liveMusic)
+    // Podcasts, audiobooks, Live Music and Home network sit under More once there are two of them (RailMore).
+    val more = RailMore.places(libraries, vm.podcasts, vm.liveMusic, vm.homeNetwork)
     val entries = buildList {
         add(RailEntry(HOME, "Home", Icons.Filled.Home))
         libraries.forEach {
@@ -218,6 +229,7 @@ fun BrowseScreen() {
         if (vm.liveTv) add(RailEntry(LIVE, "IPTV", AppIcons.Live))
         if (vm.podcasts) add(RailEntry(PODCASTS, "Podcasts", AppIcons.Podcast))
         if (vm.liveMusic) add(RailEntry(LIVE_MUSIC, "Live Music", AppIcons.LiveMusic))
+        if (vm.homeNetwork) add(RailEntry(HOME_NETWORK, "Home network", AppIcons.HomeNetwork))
         if (RailMore.grouped(more)) add(RailEntry(RailMore.KEY, "More", AppIcons.More))
         add(RailEntry(SEARCH, "Search", Icons.Filled.Search))
         if (vm.isAdmin) add(RailEntry(ACTIVITY, "Activity", Icons.Filled.PlayArrow))
@@ -248,6 +260,7 @@ fun BrowseScreen() {
                 section == LIVE -> LiveSection(vm.focus)
                 section == PODCASTS -> PodcastsSection(vm.focus)
                 section == LIVE_MUSIC -> LmaSection(vm.focus)
+                section == HOME_NETWORK -> DlnaSection(vm.focus)
                 // More with fewer than two places left (a setting changed): its one
                 // place is back in the rail, so the page has nothing to offer.
                 section == RailMore.KEY && !RailMore.grouped(more) -> LaunchedEffect(section) { vm.section = HOME }

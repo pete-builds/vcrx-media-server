@@ -19,6 +19,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.pete_builds.vcrx.tv.AppGraph
 import io.github.pete_builds.vcrx.tv.caps.CapabilityProbe
+import io.github.pete_builds.vcrx.tv.dlna.DlnaEntry
+import io.github.pete_builds.vcrx.tv.dlna.DlnaRoutingDataSource
+import io.github.pete_builds.vcrx.tv.dlna.DlnaUri
 import io.github.pete_builds.vcrx.tv.net.ApiException
 import io.github.pete_builds.vcrx.tv.net.Capabilities
 import io.github.pete_builds.vcrx.tv.net.LmaShow
@@ -105,6 +108,9 @@ class MusicPlayer private constructor(private val context: Context, private val 
     /** The Live Music Archive recording playing, if it is one; its tracks open no listens. */
     private var liveShow: String? = null
 
+    /** Songs from another media server on the home network are playing; they open no listens. */
+    private var homeNetwork = false
+
     suspend fun playAlbum(albumId: Long, startTrackId: Long? = null, shuffle: Boolean = false) {
         listens.enabled = streamOnly(graph)
         val tracks = fetch(MusicQueueRequest(albumId = albumId, capabilities = capabilities()))
@@ -131,6 +137,21 @@ class MusicPlayer private constructor(private val context: Context, private val 
         start(tracks, LiveMusic.startIndex(show, startN), false, live = show.id)
     }
 
+    /**
+     * Plays a folder's songs from another media server on the home network,
+     * from [pressed]: straight from that server through the DLNA client, with
+     * no listen in Activity and no place saved (they are not VCRX's items).
+     * Seeking works where that server answers byte ranges.
+     */
+    fun playHomeNetwork(entries: List<DlnaEntry>, pressed: DlnaEntry.Media) {
+        val (tracks, at) = HomeNetworkQueue.tracks(entries, pressed)
+        if (tracks.isEmpty()) {
+            publish(message = "Nothing in this folder can play.")
+            return
+        }
+        start(tracks, at, false, homeNetwork = true)
+    }
+
     private suspend fun capabilities(): Capabilities =
         caps ?: withContext(Dispatchers.Default) { musicCapabilities(CapabilityProbe.probe(context)) }.also { caps = it }
 
@@ -151,6 +172,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
         endListen()
         finishEpisode()
         liveShow = null
+        homeNetwork = false
         episode = e
         progressClock.reset()
         val track = MusicTrack(
@@ -197,7 +219,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
         }
     }
 
-    private fun start(all: List<MusicTrack>, startIndex: Int, shuffle: Boolean, live: String? = null) {
+    private fun start(all: List<MusicTrack>, startIndex: Int, shuffle: Boolean, live: String? = null, homeNetwork: Boolean = false) {
         // One thing plays at a time: music stops a book, as a book stops music.
         AudiobookPlayer.stopIfRunning()
         finishEpisode()
@@ -215,6 +237,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
         endListen()
         closeUnplayed(listens) { id -> graph.playbackEvents.send(id, PlaybackEvent(type = "stop", positionMs = 0)) }
         liveShow = live
+        this.homeNetwork = homeNetwork
         queue = q
         load(0L)
         publish(message = if (skipped > 0) "$skipped tracks cannot play on this TV and were left out." else null)
@@ -222,11 +245,13 @@ class MusicPlayer private constructor(private val context: Context, private val 
 
     private fun ensurePlayer(): ExoPlayer = player ?: run {
         val http = OkHttpDataSource.Factory(graph.httpClient)
+        // Home network files go through the DLNA client (no VCRX sign-in or headers).
+        val sources = DlnaRoutingDataSource.Factory(listens.dataSource(DefaultDataSource.Factory(context, http)), OkHttpDataSource.Factory(graph.dlnaHttp))
         val renderers = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
         ExoPlayer.Builder(context, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(listens.dataSource(DefaultDataSource.Factory(context, http)), DefaultExtractorsFactory()))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(sources, DefaultExtractorsFactory()))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -243,7 +268,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
         val items = q.playOrder.map { t ->
             MediaItem.Builder()
                 .setMediaId(t.id.toString())
-                .setUri(graph.api.absoluteUrl(t.stream?.url.orEmpty()).orEmpty())
+                .setUri(t.stream?.url?.takeIf(DlnaUri::isMarked) ?: graph.api.absoluteUrl(t.stream?.url.orEmpty()).orEmpty())
                 .setMediaMetadata(
                     MediaMetadata.Builder()
                         .setTitle(t.title)
@@ -332,6 +357,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
         player = null
         queue = null
         liveShow = null
+        homeNetwork = false
         _state.value = MusicState()
     }
 
@@ -346,7 +372,7 @@ class MusicPlayer private constructor(private val context: Context, private val 
             // Media3 moved on by itself (the end of a track, or repeat): the
             // queue follows its index, and the next track is a new listen.
             if (p.currentMediaItemIndex != q.position) q.jumpTo(p.currentMediaItemIndex)
-            if (LiveMusic.opensListen(episode != null, liveShow)) beginListen()
+            if (LiveMusic.opensListen(episode != null, liveShow, homeNetwork)) beginListen()
             publish()
         }
 

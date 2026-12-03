@@ -99,6 +99,7 @@ private object Routes {
     const val PODCASTS = "podcasts"
     const val PODCAST_ADD = "podcasts/add"
     const val LIVE_MUSIC = "lma"
+    const val HOME_NETWORK = "dlna"
     const val DOWNLOADS = "downloads"
     const val SETTINGS = "settings"
     const val NOW_PLAYING = "now"
@@ -175,6 +176,8 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
         if (me?.liveTv == true && online) add(Tab(Routes.IPTV, "IPTV") { painterResource(R.drawable.ic_iptv) })
         // The Live Music Archive streams from archive.org through the server: online only, and never for an invited device (/me says so).
         if (me?.liveMusicArchive == true && online) add(Tab(Routes.LIVE_MUSIC, "Live Music") { painterResource(R.drawable.ic_live_music) })
+        // Other media servers on the home network (DLNA), for accounts and profiles; an invited device is a guest of VCRX only.
+        if (!graph.tokens.isInvitedDevice) add(Tab(Routes.HOME_NETWORK, "Home network") { painterResource(R.drawable.ic_home_network) })
         add(Tab(Routes.DOWNLOADS, "Downloads") { painterResource(R.drawable.ic_download) })
     }
     val topLevel = tabs.any { it.route == route }
@@ -340,6 +343,26 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
                 composable("lma/show/{id}", listOf(navArgument("id") { type = NavType.StringType })) {
                     LmaShowScreen(it.arguments?.getString("id").orEmpty(), remote, onPlaying = openPlaying, onArtist = { id, year -> nav.navigate("lma/artist/${Uri.encode(id)}?year=$year") })
                 }
+                composable(Routes.HOME_NETWORK) {
+                    DlnaServersScreen(onServer = { d -> nav.navigate(dlnaFolderRoute(d.udn, ROOT_OBJECT, d.friendlyName)) })
+                }
+                composable(
+                    "dlna/{udn}/{oid}?title={title}",
+                    listOf(
+                        navArgument("udn") { type = NavType.StringType },
+                        navArgument("oid") { type = NavType.StringType },
+                        navArgument("title") { type = NavType.StringType; defaultValue = "" },
+                    ),
+                ) {
+                    DlnaFolderScreen(
+                        udn = it.arguments?.getString("udn").orEmpty(),
+                        objectId = it.arguments?.getString("oid").orEmpty(),
+                        title = it.arguments?.getString("title").orEmpty(),
+                        remote = remote,
+                        onFolder = { d, f -> nav.navigate(dlnaFolderRoute(d.udn, f.id, f.title)) },
+                        onPlaying = openPlaying,
+                    )
+                }
                 composable(Routes.DOWNLOADS) { DownloadsScreen(remote) }
                 composable(Routes.SETTINGS) { SettingsScreen(onSwitchProfile = { nav.navigate(Routes.PROFILES) }, onSignedOut = { nav.reset(Routes.LOGIN) }) }
                 composable(Routes.NOW_PLAYING) { NowPlayingScreen(remote) }
@@ -359,6 +382,12 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
         }
     }
 }
+
+private const val ROOT_OBJECT = "0"
+
+/** A folder on a home network server: every part encoded, since a UPnP object id can hold any character. */
+private fun dlnaFolderRoute(udn: String, objectId: String, title: String) =
+    "dlna/${Uri.encode(udn)}/${Uri.encode(objectId)}?title=${Uri.encode(title)}"
 
 private fun titleFor(route: String?, tabs: List<Tab>): String = when (route) {
     Routes.SETTINGS -> "Settings"

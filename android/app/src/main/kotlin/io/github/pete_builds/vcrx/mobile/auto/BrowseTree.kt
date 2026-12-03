@@ -1,5 +1,6 @@
 package io.github.pete_builds.vcrx.mobile.auto
 
+import io.github.pete_builds.vcrx.mobile.dlna.LanHosts
 import io.github.pete_builds.vcrx.mobile.music.ListenSessions
 import io.github.pete_builds.vcrx.mobile.net.AudiobookBook
 import io.github.pete_builds.vcrx.mobile.net.AudiobookChapter
@@ -307,6 +308,14 @@ sealed interface BrowseId {
      * browses never offers the archive.
      */
     data class LmaTrack(val showId: String, val n: Int) : BrowseId
+
+    /**
+     * A file on another media server on the home network, by its address.
+     * Played from the app's own Home network screens only, never offered to
+     * Android Auto; the address must still pass [LanHosts] when it is read
+     * back, so no controller can make the player fetch anything else.
+     */
+    data class DlnaTrack(val url: String) : BrowseId
     data class Folder(val id: String) : BrowseId
 
     companion object {
@@ -322,6 +331,7 @@ sealed interface BrowseId {
         fun downloadedBook(id: Long) = "download:book:$id"
         fun downloadedEpisode(id: Long) = "download:episode:$id"
         fun lmaTrack(showId: String, n: Int) = "lma:$showId/track:$n"
+        fun dlnaTrack(url: String) = "dlna:$url"
 
         fun parse(id: String): BrowseId? {
             val track = Regex("^album:(\\d+)/track:(\\d+)$").find(id)
@@ -337,6 +347,7 @@ sealed interface BrowseId {
             Regex("^download:episode:(\\d+)$").find(id)?.let { return DownloadedEpisode(it.groupValues[1].toLong()) }
             // An archive.org identifier, as the server checks it (lma.ValidID).
             Regex("^lma:([A-Za-z0-9][A-Za-z0-9._-]{0,99})/track:(\\d{1,4})$").find(id)?.let { return LmaTrack(it.groupValues[1], it.groupValues[2].toInt()) }
+            if (id.startsWith("dlna:")) return LanHosts.allowedUrl(id.removePrefix("dlna:"))?.let { DlnaTrack(it.toString()) }
             return if (id in FOLDERS) Folder(id) else null
         }
 

@@ -65,10 +65,13 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import io.github.pete_builds.vcrx.mobile.AppGraph
 import io.github.pete_builds.vcrx.mobile.R
+import io.github.pete_builds.vcrx.mobile.dlna.DlnaRoutingDataSource
+import io.github.pete_builds.vcrx.mobile.dlna.DlnaUri
 import io.github.pete_builds.vcrx.mobile.graph
 import io.github.pete_builds.vcrx.mobile.net.ApiException
 import io.github.pete_builds.vcrx.mobile.net.PlaybackRequest
@@ -134,17 +137,20 @@ class VideoPlayerActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
         }
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(app.downloads.dataSourceFactory))
+            // A file from a media server on the home network goes through the DLNA client.
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DlnaRoutingDataSource.Factory(app.downloads.dataSourceFactory, OkHttpDataSource.Factory(app.dlnaHttp))))
             .setHandleAudioBecomingNoisy(true)
             // Takes audio focus, so music playing in the background pauses for the film.
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .build()
         // Subtitles are the server's WebVTT, drawn by this screen in file time, so the
         // file's own text tracks stay off and nothing shows twice.
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+        // A home network file has no server subtitles, so its own default or forced
+        // track shows, drawn by the player's view.
+        mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_ITEM
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, mode != MODE_DLNA).build()
         player.addListener(listener)
         title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
-        mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_ITEM
         setContent { VcrxTheme { Screen() } }
         start()
     }
@@ -155,6 +161,7 @@ class VideoPlayerActivity : ComponentActivity() {
                 when (mode) {
                     MODE_LIVE -> startLive(intent.getLongExtra(EXTRA_CHANNEL, 0))
                     MODE_DOWNLOAD -> startDownload(intent.getStringExtra(EXTRA_KEY).orEmpty())
+                    MODE_DLNA -> startDlna(intent.getStringExtra(EXTRA_URL).orEmpty(), intent.getStringExtra(EXTRA_MIME))
                     else -> startItem(
                         intent.getLongExtra(EXTRA_ITEM, 0),
                         intent.getLongExtra(EXTRA_VERSION, 0).takeIf { it > 0 },
@@ -239,6 +246,22 @@ class VideoPlayerActivity : ComponentActivity() {
         val start = PhonePlaybackPolicy.startMs(fromStart, app.offline.resumeFor(entry.meta.itemId, entry.meta.resumeMs), entry.meta.durationMs)
         timeline = StreamTimeline(false, entry.meta.durationMs, { player.currentPosition }, { player.duration.takeIf { it != C.TIME_UNSET } })
         player.setMediaItem(MediaItem.Builder().setUri(Uri.parse(url)).setCustomCacheKey(key).build(), start)
+        player.prepare()
+        player.play()
+    }
+
+    /**
+     * A video from another media server on the home network, straight from it:
+     * no VCRX session, so nothing is reported and no place is saved, and it
+     * seeks by byte ranges where that server allows them.
+     */
+    private fun startDlna(url: String, mimeType: String?) {
+        val marked = DlnaUri.wrap(url) ?: run {
+            error = "This file is not on the home network."
+            return
+        }
+        label = "Home network"
+        player.setMediaItem(MediaItem.Builder().setUri(marked).apply { mimeType?.let { setMimeType(it) } }.build())
         player.prepare()
         player.play()
     }
@@ -526,9 +549,12 @@ class VideoPlayerActivity : ComponentActivity() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_CHANNEL = "channel_id"
         private const val EXTRA_KEY = "download_key"
+        private const val EXTRA_URL = "dlna_url"
+        private const val EXTRA_MIME = "dlna_mime"
         private const val MODE_ITEM = "item"
         private const val MODE_DOWNLOAD = "download"
         private const val MODE_LIVE = "live"
+        private const val MODE_DLNA = "dlna"
         private const val TICK_MS = 500L
         private const val SUBTITLE_GIVE_UP_MS = 20 * 60 * 1000L
 
@@ -545,6 +571,17 @@ class VideoPlayerActivity : ComponentActivity() {
 
         fun playDownload(context: Context, key: String) {
             context.startActivity(Intent(context, VideoPlayerActivity::class.java).putExtra(EXTRA_MODE, MODE_DOWNLOAD).putExtra(EXTRA_KEY, key))
+        }
+
+        /** A video file from a media server on the home network, by its address. */
+        fun playDlna(context: Context, url: String, mimeType: String?, title: String) {
+            context.startActivity(
+                Intent(context, VideoPlayerActivity::class.java)
+                    .putExtra(EXTRA_MODE, MODE_DLNA)
+                    .putExtra(EXTRA_URL, url)
+                    .putExtra(EXTRA_MIME, mimeType)
+                    .putExtra(EXTRA_TITLE, title),
+            )
         }
 
         fun playChannel(context: Context, channelId: Long, name: String) {

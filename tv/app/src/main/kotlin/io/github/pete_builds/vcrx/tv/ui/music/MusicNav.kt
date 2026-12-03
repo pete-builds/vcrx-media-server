@@ -5,6 +5,7 @@ import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
+import io.github.pete_builds.vcrx.tv.ui.dlna.DlnaFolderScreen
 import io.github.pete_builds.vcrx.tv.ui.lma.LmaArtistScreen
 import io.github.pete_builds.vcrx.tv.ui.lma.LmaShowScreen
 import io.github.pete_builds.vcrx.tv.ui.podcasts.PodcastShowScreen
@@ -29,6 +30,10 @@ data class LmaArtistRoute(val artistId: String, val year: Int = 0)
 @Serializable
 data class LmaShowRoute(val showId: String)
 
+/** A folder on a media server on the home network: the server's UDN, the folder's object id, and its title. */
+@Serializable
+data class DlnaFolderRoute(val udn: String, val objectId: String, val title: String)
+
 /** Navigation between the music screens, kept apart from AppActions. */
 class MusicNav(private val nav: NavController) {
     fun openAlbum(albumId: Long) = nav.navigate(MusicAlbumRoute(albumId))
@@ -40,6 +45,8 @@ class MusicNav(private val nav: NavController) {
     fun openLmaArtist(artistId: String, year: Int = 0) = nav.navigate(LmaArtistRoute(artistId, year))
 
     fun openLmaShow(showId: String) = nav.navigate(LmaShowRoute(showId))
+
+    fun openDlnaFolder(udn: String, objectId: String, title: String) = nav.navigate(DlnaFolderRoute(udn, objectId, title))
 
     /** Now Playing once on the stack: opening it again returns to the same screen. */
     fun openNowPlaying() = nav.navigate(NowPlayingRoute) { launchSingleTop = true }
@@ -55,4 +62,5 @@ fun NavGraphBuilder.musicScreens() {
     composable<PodcastShowRoute> { entry -> PodcastShowScreen(entry.toRoute<PodcastShowRoute>().podcastId) }
     composable<LmaArtistRoute> { entry -> entry.toRoute<LmaArtistRoute>().let { LmaArtistScreen(it.artistId, it.year) } }
     composable<LmaShowRoute> { entry -> LmaShowScreen(entry.toRoute<LmaShowRoute>().showId) }
+    composable<DlnaFolderRoute> { entry -> entry.toRoute<DlnaFolderRoute>().let { DlnaFolderScreen(it.udn, it.objectId, it.title) } }
 }

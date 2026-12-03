@@ -24,10 +24,12 @@ object LiveMusic {
 
     /**
      * Whether a track that starts opens a listen in Activity: only a library
-     * track does, never a podcast episode or a Live Music recording, which the
-     * server would refuse. MusicPlayer asks this on every track change.
+     * track does, never a podcast episode, a Live Music recording or a file
+     * from another media server on the home network, which the server would
+     * refuse (or never hear of). MusicPlayer asks this on every track change.
      */
-    fun opensListen(playingEpisode: Boolean, liveShow: String?): Boolean = !playingEpisode && liveShow == null
+    fun opensListen(playingEpisode: Boolean, liveShow: String?, homeNetwork: Boolean = false): Boolean =
+        !playingEpisode && liveShow == null && !homeNetwork
 
     /** The recording as a play queue, in its own order. Tracks without audio are left out. */
     fun tracks(show: LmaShow): List<MusicTrack> {

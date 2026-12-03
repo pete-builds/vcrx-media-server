@@ -33,6 +33,8 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.pete_builds.vcrx.tv.caps.CapabilityPolicy
 import io.github.pete_builds.vcrx.tv.caps.CapabilityProbe
+import io.github.pete_builds.vcrx.tv.dlna.DlnaRoutingDataSource
+import io.github.pete_builds.vcrx.tv.dlna.DlnaUri
 import io.github.pete_builds.vcrx.tv.graph
 import io.github.pete_builds.vcrx.tv.net.ApiException
 import io.github.pete_builds.vcrx.tv.net.Capabilities
@@ -108,6 +110,8 @@ class PlaybackController(
     val title: String,
     /** Set when playing one of the item's extras (a trailer) rather than the item. */
     private val extraId: Long? = null,
+    /** Set when playing a file from another media server on the home network rather than a VCRX item. */
+    private val dlna: DlnaVideo? = null,
 ) {
     private val graph = activity.graph
 
@@ -226,8 +230,10 @@ class PlaybackController(
 
     init {
         val http = OkHttpDataSource.Factory(graph.httpClient)
+        // A home network file goes through the DLNA client (no VCRX sign-in or headers).
+        val sources = DlnaRoutingDataSource.Factory(DefaultDataSource.Factory(activity, http), OkHttpDataSource.Factory(graph.dlnaHttp))
         val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
-        progressive = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(activity, http), extractors)
+        progressive = ProgressiveMediaSource.Factory(sources, extractors)
         val passthrough = prefs.audio.passthrough
         val renderers = object : DefaultRenderersFactory(activity) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? =
@@ -243,7 +249,7 @@ class PlaybackController(
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
         player = ExoPlayer.Builder(activity, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(activity, http), extractors, subtitleDelay))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(sources, extractors, subtitleDelay))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                 true,
@@ -264,6 +270,10 @@ class PlaybackController(
     /** Opens a session and starts playing. [startAtMs] overrides the saved position, for retries. */
     fun start(startAtMs: Long? = null) {
         if (released) return
+        dlna?.let {
+            playHomeNetwork(it, startAtMs ?: 0L)
+            return
+        }
         phase = Phase.Starting
         activity.lifecycleScope.launch {
             try {
@@ -316,7 +326,7 @@ class PlaybackController(
     }
 
     fun retry() {
-        val at = if (session != null) shownPosition() else null
+        val at = if (session != null || dlna != null) shownPosition() else null
         reporter?.stop(shownPosition(), duration())
         reporter = null
         session = null
@@ -389,6 +399,34 @@ class PlaybackController(
         player.playWhenReady = true
         phase = Phase.Playing
         startReporting(created)
+    }
+
+    /**
+     * A video from another media server on the home network, straight from it:
+     * direct play with the file's own audio and subtitle tracks, seeking by
+     * byte ranges where that server allows them. There is no VCRX session, so
+     * nothing is reported, no place is saved and no subtitle choice is
+     * remembered.
+     */
+    private fun playHomeNetwork(video: DlnaVideo, startMs: Long) {
+        resetSubtitles()
+        timeline = directTimeline()
+        streamLabel = null
+        val marked = DlnaUri.wrap(video.url)
+        if (marked == null) {
+            phase = Phase.Failed("This file is not on the home network.", false)
+            return
+        }
+        val item = MediaItem.Builder()
+            .setUri(marked)
+            .setMediaId("dlna")
+            .apply { video.mimeType?.let { setMimeType(it) } }
+            .build()
+        player.setMediaItem(item, startMs)
+        player.prepare()
+        player.playWhenReady = true
+        phase = Phase.Playing
+        startTicker()
     }
 
     /**
@@ -481,6 +519,11 @@ class PlaybackController(
                 reporter?.onHeartbeat(position(), duration(), player.isPlaying)
             }
         }
+        startTicker()
+    }
+
+    /** Keeps the bar's position and length current. */
+    private fun startTicker() {
         ticker?.cancel()
         ticker = activity.lifecycleScope.launch {
             while (isActive) {
@@ -608,6 +651,11 @@ class PlaybackController(
     private fun describe(error: PlaybackException): Phase.Failed {
         val http = generateSequence(error.cause) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
         return when {
+            dlna != null && http != null -> Phase.Failed("The media server answered ${http.responseCode}.", false)
+            dlna != null && (
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                ) -> Phase.Failed("Lost the connection to the media server.", false)
             http != null -> streamFailure(http.responseCode, http.responseBody, graph.json)
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                 error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
@@ -853,12 +901,12 @@ class PlaybackController(
 
     /** The viewer chose [candidate] (null: off). Applies it and remembers it for this title and its show. */
     private fun chooseSubtitle(candidate: SubtitleCandidate?) {
-        graph.preferences.rememberSubtitle(itemId, details?.showId, SubtitlePicker.sticky(candidate))
+        if (dlna == null) graph.preferences.rememberSubtitle(itemId, details?.showId, SubtitlePicker.sticky(candidate))
         val subs = converted
         if (subs != null) selectConverted(candidate?.let { subs.source(it) }) else selectDirect(candidate)
     }
 
-    private fun sticky(): StickyChoice? = graph.preferences.stickySubtitle(itemId, details?.showId)
+    private fun sticky(): StickyChoice? = if (dlna != null) null else graph.preferences.stickySubtitle(itemId, details?.showId)
 
     private fun subtitleLabel(candidate: SubtitleCandidate): String {
         converted?.let { subs -> subs.source(candidate)?.let { return subs.label(it) } }
@@ -981,3 +1029,6 @@ class PlaybackController(
         const val CONTROLS_MS = 6_000L
     }
 }
+
+/** A video file on another media server on the home network: its address and, when the server said, its type. */
+data class DlnaVideo(val url: String, val mimeType: String?)

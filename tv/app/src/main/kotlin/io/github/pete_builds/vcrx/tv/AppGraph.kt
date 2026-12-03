@@ -3,11 +3,16 @@ package io.github.pete_builds.vcrx.tv
 import android.content.Context
 import android.content.res.Resources
 import android.os.Build
+import coil3.ImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
 import io.github.pete_builds.vcrx.tv.data.PlaybackEventSender
 import io.github.pete_builds.vcrx.tv.data.PreferencesStore
 import io.github.pete_builds.vcrx.tv.data.ProfilePrefs
 import io.github.pete_builds.vcrx.tv.data.SettingsStore
 import io.github.pete_builds.vcrx.tv.data.TokenStore
+import io.github.pete_builds.vcrx.tv.dlna.DlnaClient
+import io.github.pete_builds.vcrx.tv.dlna.DlnaHome
 import io.github.pete_builds.vcrx.tv.music.AudiobookPlayer
 import io.github.pete_builds.vcrx.tv.music.MusicPlayer
 import io.github.pete_builds.vcrx.tv.net.AuthInterceptor
@@ -66,6 +71,28 @@ class AppGraph(context: Context) {
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
+
+    /**
+     * For media servers on the home network (DLNA): a client of its own, so
+     * nothing of VCRX's (the sign-in, the app's User-Agent) reaches them, and
+     * its address checks and limits apply to every request (see [DlnaClient]).
+     */
+    val dlnaHttp: OkHttpClient = DlnaClient.httpClient()
+
+    /** The media servers found on the home network, VCRX itself left out. */
+    val dlna = DlnaHome({ settings.serverUrl }, DlnaClient(dlnaHttp))
+
+    private val appContext: Context = context.applicationContext
+
+    /** Icons and artwork from those servers: through [dlnaHttp], size capped, kept in memory only. */
+    val dlnaImages: ImageLoader by lazy {
+        val client = DlnaClient.imageClient(dlnaHttp)
+        ImageLoader.Builder(appContext)
+            .components { add(OkHttpNetworkFetcherFactory(callFactory = { client })) }
+            .diskCache(null)
+            .crossfade(true)
+            .build()
+    }
 
     private val signedOutEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 

@@ -80,6 +80,17 @@ object AppIcons {
         rect(15f, 14f, 1.5f, 2f)
     }
 
+    /** Home network (other DLNA media servers): one box wired to two below it. */
+    val HomeNetwork: ImageVector = icon("HomeNetwork") {
+        rect(9f, 2f, 6f, 5f)
+        rect(11.25f, 7f, 1.5f, 4f)
+        rect(4.25f, 11f, 15.5f, 1.5f)
+        rect(4.25f, 12.5f, 1.5f, 2.5f)
+        rect(18.25f, 12.5f, 1.5f, 2.5f)
+        rect(2f, 15f, 6f, 5f)
+        rect(16f, 15f, 6f, 5f)
+    }
+
     /** More: three dots in a row. */
     val More: ImageVector = icon("More") {
         rect(3f, 10f, 4f, 4f)
