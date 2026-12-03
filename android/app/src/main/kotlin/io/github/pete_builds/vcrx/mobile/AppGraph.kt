@@ -11,6 +11,7 @@ import io.github.pete_builds.vcrx.mobile.auto.Features
 import io.github.pete_builds.vcrx.mobile.caps.CapabilityProbe
 import io.github.pete_builds.vcrx.mobile.data.PhonePrefs
 import io.github.pete_builds.vcrx.mobile.data.PlaybackEventSender
+import io.github.pete_builds.vcrx.mobile.data.SessionGate
 import io.github.pete_builds.vcrx.mobile.data.SettingsStore
 import io.github.pete_builds.vcrx.mobile.data.TokenStore
 import io.github.pete_builds.vcrx.mobile.dlna.DlnaClient
@@ -86,6 +87,11 @@ class AppGraph(private val context: Context) {
             .build()
     }
 
+    private val gate = SessionGate()
+
+    /** Moves on at every sign-in, profile switch and sign-out ([SessionGate]). */
+    val sessionGeneration: StateFlow<Long> = gate.generation
+
     private val signedOutEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /** Emits when a request gets a 401; the UI returns to sign in. */
@@ -93,6 +99,7 @@ class AppGraph(private val context: Context) {
 
     val api: ServerApi = ServerApi(httpClient, { settings.serverUrl }, ApiJson, tokens::token) {
         tokens.clear()
+        gate.bump()
         podcastSubscribing.reset()
         signedOutEvents.tryEmit(Unit)
     }
@@ -156,13 +163,20 @@ class AppGraph(private val context: Context) {
      */
     suspend fun refresh(): Boolean {
         if (settings.serverUrl == null || tokens.token() == null) return false
+        // Who this is and whether a kid are published together, and only while this is
+        // still the session the refresh began in (a switch meanwhile makes it stale).
+        val session = gate.current()
         return try {
             val user = api.me()
-            meState.value = user
-            prefs.saveMe(user)
-            onlineState.value = true
-            kidState.value = runCatching { api.profiles() }.getOrNull()
+            val kid = runCatching { api.profiles() }.getOrNull()
                 ?.let { r -> HomeNetworkAccess.kidOf(r.profiles.associate { it.id to it.kid }, r.currentId, user.id) }
+            val current = gate.publish(session) {
+                meState.value = user
+                prefs.saveMe(user)
+                onlineState.value = true
+                kidState.value = kid
+            }
+            if (!current) return false
             runCatching { api.libraries() }.getOrNull()?.let {
                 libraryState.value = it
                 prefs.saveLibraries(it)
@@ -181,6 +195,7 @@ class AppGraph(private val context: Context) {
 
     fun setSignedIn(user: User) {
         // A new session, maybe another person or server: nothing from the last one carries over.
+        gate.bump()
         podcastSubscribing.reset()
         kidState.value = null
         meState.value = user
@@ -190,6 +205,7 @@ class AppGraph(private val context: Context) {
     }
 
     fun forgetSession() {
+        gate.bump()
         podcastSubscribing.reset()
         kidState.value = null
         meState.value = null

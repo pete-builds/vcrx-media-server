@@ -255,6 +255,11 @@ class VideoPlayerActivity : ComponentActivity() {
      * seeks by byte ranges where that server allows them.
      */
     private fun startDlna(url: String, mimeType: String?) {
+        // Checked again here: the session may have changed (a kid's profile, offline) since the list showed.
+        if (!app.homeNetworkAllowed()) {
+            error = "Home network is not available to this profile right now."
+            return
+        }
         val marked = DlnaUri.wrap(url, mimeType) ?: run {
             error = "This file is not on the home network."
             return

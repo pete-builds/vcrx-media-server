@@ -38,4 +38,11 @@ object HomeNetworkAccess {
      */
     fun mayPlay(controllerPackage: String, ownPackage: String, allowed: Boolean): Boolean =
         allowed && controllerPackage == ownPackage
+
+    /**
+     * Whether a player's queue ([mediaIds] and item addresses) holds a Home
+     * network file, so a change of profile or a sign-out must stop it: the
+     * next person may be a kid, or not signed in at all.
+     */
+    fun holdsHomeNetwork(mediaIds: List<String>): Boolean = mediaIds.any { it.startsWith("dlna:") || DlnaUri.isMarked(it) }
 }

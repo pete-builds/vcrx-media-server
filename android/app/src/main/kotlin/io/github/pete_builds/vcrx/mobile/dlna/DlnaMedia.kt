@@ -121,7 +121,8 @@ class DlnaMediaSourceFactory(
     dlnaHttp: Call.Factory,
     extractors: DefaultExtractorsFactory = DefaultExtractorsFactory(),
 ) : MediaSource.Factory {
-    private val dlna = ProgressiveMediaSource.Factory(DlnaOnlyDataSource.Factory(OkHttpDataSource.Factory(dlnaHttp)), extractors)
+    /** Every marked item: one progressive file, through [DlnaOnlyDataSource] only. */
+    internal val dlna: MediaSource.Factory = ProgressiveMediaSource.Factory(DlnaOnlyDataSource.Factory(OkHttpDataSource.Factory(dlnaHttp)), extractors)
 
     override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider): MediaSource.Factory = apply {
         normal.setDrmSessionManagerProvider(drmSessionManagerProvider)
@@ -135,9 +136,12 @@ class DlnaMediaSourceFactory(
 
     override fun getSupportedTypes(): IntArray = normal.supportedTypes
 
+    /** The factory for an item's address: [dlna] for every marked one, valid or not, [normal] for the rest. */
+    fun factoryFor(uri: String): MediaSource.Factory = when (DlnaUri.route(uri)) {
+        DlnaUri.Route.Dlna -> dlna
+        DlnaUri.Route.Normal -> normal
+    }
+
     override fun createMediaSource(mediaItem: MediaItem): MediaSource =
-        when (DlnaUri.route(mediaItem.localConfiguration?.uri?.toString().orEmpty())) {
-            DlnaUri.Route.Dlna -> dlna.createMediaSource(mediaItem)
-            DlnaUri.Route.Normal -> normal.createMediaSource(mediaItem)
-        }
+        factoryFor(mediaItem.localConfiguration?.uri?.toString().orEmpty()).createMediaSource(mediaItem)
 }

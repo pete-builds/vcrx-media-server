@@ -74,6 +74,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -156,6 +157,9 @@ class PlaybackService : MediaLibraryService() {
             .setSeekForwardIncrementMs(PodcastPlayback.SKIP_FORWARD_MS)
             .build()
         player.addListener(listenTracker)
+        // A profile switch or sign-out stops a Home network queue: the next person
+        // may be a kid, and Android Auto could otherwise drive it on.
+        scope.launch { app.sessionGeneration.drop(1).collect { stopHomeNetwork() } }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaLibrarySession.Builder(this, player, Callback()).setSessionActivity(open).build()
         startTicker()
@@ -180,6 +184,13 @@ class PlaybackService : MediaLibraryService() {
         session = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun stopHomeNetwork() {
+        val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+        if (!HomeNetworkAccess.holdsHomeNetwork(ids)) return
+        player.stop()
+        player.clearMediaItems()
     }
 
     private fun kindOf(item: MediaItem?): AudioKind = item?.mediaId?.let { BrowseId.audioKind(it) } ?: AudioKind.Music

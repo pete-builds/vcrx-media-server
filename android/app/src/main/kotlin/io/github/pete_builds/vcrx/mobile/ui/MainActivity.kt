@@ -100,7 +100,7 @@ private object Routes {
     const val PODCASTS = "podcasts"
     const val PODCAST_ADD = "podcasts/add"
     const val LIVE_MUSIC = "lma"
-    const val HOME_NETWORK = "dlna"
+    const val HOME_NETWORK = HomeNetworkNav.ROOT
     const val DOWNLOADS = "downloads"
     const val SETTINGS = "settings"
     const val NOW_PLAYING = "now"
@@ -137,6 +137,7 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
     val online by graph.online.collectAsState()
     val libraries by graph.libraries.collectAsState()
     val kid by graph.profileKid.collectAsState()
+    val homeNetwork = HomeNetworkAccess.allowed(online && me != null, graph.tokens.isInvitedDevice || me?.kind == "token", kid)
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
     val signedIn = route != null && route !in Routes.AUTH
@@ -158,6 +159,10 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
         if (!graph.online.value && route != Routes.DOWNLOADS) nav.tab(Routes.DOWNLOADS)
     }
     LaunchedEffect(Unit) { graph.signedOut.collect { nav.reset(Routes.LOGIN) } }
+    // Home network stops being allowed (a kid's profile, offline, unknown): leave its screens.
+    LaunchedEffect(homeNetwork, route) {
+        if (!homeNetwork && HomeNetworkNav.isHomeNetworkRoute(route)) nav.tab(Routes.HOME)
+    }
     LaunchedEffect(openRequest, signedIn) {
         if (openRequest == MainActivity.OPEN_DOWNLOADS && signedIn) {
             nav.tab(Routes.DOWNLOADS)
@@ -180,7 +185,7 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
         if (me?.liveMusicArchive == true && online) add(Tab(Routes.LIVE_MUSIC, "Live Music") { painterResource(R.drawable.ic_live_music) })
         // Other media servers on the home network (DLNA): accounts and adult profiles, online, once the server
         // has said who this is (HomeNetworkAccess); never a kid profile or an invited device.
-        if (HomeNetworkAccess.allowed(online && me != null, graph.tokens.isInvitedDevice || me?.kind == "token", kid)) add(Tab(Routes.HOME_NETWORK, "Home network") { painterResource(R.drawable.ic_home_network) })
+        if (homeNetwork) add(Tab(Routes.HOME_NETWORK, "Home network") { painterResource(R.drawable.ic_home_network) })
         add(Tab(Routes.DOWNLOADS, "Downloads") { painterResource(R.drawable.ic_download) })
     }
     val topLevel = tabs.any { it.route == route }

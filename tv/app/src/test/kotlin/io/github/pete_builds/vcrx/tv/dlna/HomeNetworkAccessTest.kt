@@ -41,4 +41,12 @@ class HomeNetworkAccessTest {
         // The app itself, but the session may not have Home network (kid, invited, offline).
         assertFalse(HomeNetworkAccess.mayPlay(own, own, allowed = false))
     }
+
+    @Test
+    fun aQueueWithAHomeNetworkFileIsStoppedOnASwitch() {
+        assertTrue(HomeNetworkAccess.holdsHomeNetwork(listOf("album:1/track:2", "dlna:http://192.168.1.20:8200/MediaItems/1.mp3")))
+        assertTrue(HomeNetworkAccess.holdsHomeNetwork(listOf("dlna+http://192.168.1.20:8200/MediaItems/1.mp3")))
+        assertFalse(HomeNetworkAccess.holdsHomeNetwork(listOf("album:1/track:2", "book:3", "lma:gd1977/track:1")))
+        assertFalse(HomeNetworkAccess.holdsHomeNetwork(emptyList()))
+    }
 }
