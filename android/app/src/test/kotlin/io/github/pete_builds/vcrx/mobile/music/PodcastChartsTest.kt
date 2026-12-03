@@ -118,5 +118,7 @@ class PodcastChartsTest {
         assertTrue(PodcastCharts.canStartSubscribe("f", emptySet()))
         assertFalse("already running", PodcastCharts.canStartSubscribe("f", setOf("f")))
         assertFalse(PodcastCharts.canStartSubscribe("", emptySet()))
+        assertFalse("its unsubscribe is running", PodcastCharts.canStartSubscribe("f", emptySet(), listOf("f")))
+        assertTrue(PodcastCharts.canStartSubscribe("f", emptySet(), listOf("g")))
     }
 }

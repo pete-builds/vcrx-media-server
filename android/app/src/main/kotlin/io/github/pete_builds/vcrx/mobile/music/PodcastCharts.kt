@@ -47,10 +47,12 @@ object PodcastCharts {
     fun <T> eachFeedOnce(items: List<T>, feed: (T) -> String): List<T> = items.filter { feed(it).isNotBlank() }.distinctBy(feed)
 
     /**
-     * Whether a tap on Subscribe starts a subscription: not for a blank feed, nor while
-     * one to that feed runs. A show already subscribed offers no Subscribe at all.
+     * Whether a tap on Subscribe starts a subscription: not for a blank feed, nor while a
+     * subscribe or an unsubscribe ([leaving], by feed) of that feed runs, so the two never
+     * overlap. A show already subscribed offers no Subscribe at all.
      */
-    fun canStartSubscribe(feedUrl: String, pending: Set<String>): Boolean = feedUrl.isNotBlank() && feedUrl !in pending
+    fun canStartSubscribe(feedUrl: String, pending: Set<String>, leaving: Collection<String> = emptySet()): Boolean =
+        feedUrl.isNotBlank() && feedUrl !in pending && feedUrl !in leaving
 
     /**
      * The screen's one copy of the person's categories: the first-open picker and the

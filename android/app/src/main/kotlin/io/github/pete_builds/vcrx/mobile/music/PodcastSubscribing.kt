@@ -38,17 +38,26 @@ class PodcastSubscribing(
     /** A show subscribed here: the person's show id, and the revision its answer moved [State.revision] to. */
     data class Mark(val podcastId: Long, val revision: Int)
 
+    /**
+     * A feed unsubscribed here: the revision its answer moved [State.revision] to, and
+     * [started], the call's place in the order every subscribe and unsubscribe started.
+     */
+    data class Unmark(val revision: Int, val started: Int)
+
     data class State(
         /** Subscribed here, by feed URL, until the screen's next load from the server. */
         val justSubscribed: Map<String, Mark> = emptyMap(),
-        /** Unsubscribed here: the person's show id, and the revision the unsubscribe moved [revision] to. */
-        val justUnsubscribed: Map<Long, Int> = emptyMap(),
+        /**
+         * Unsubscribed here, by feed URL like [justSubscribed]: never by show id, which the
+         * server can give to a new show once the last subscriber of the old one leaves.
+         */
+        val justUnsubscribed: Map<String, Unmark> = emptyMap(),
         /** Subscriptions running now, by feed URL. */
         val pending: Set<String> = emptySet(),
         /** Why a subscription failed, ready to show. */
         val errors: Map<String, String> = emptyMap(),
-        /** Shows being unsubscribed now. */
-        val leaving: Set<Long> = emptySet(),
+        /** Shows being unsubscribed now: show id to its feed URL. */
+        val leaving: Map<Long, String> = emptyMap(),
         /** Moves on whenever a subscribe or unsubscribe finishes; screens reload on it. */
         val revision: Int = 0,
     ) {
@@ -64,9 +73,13 @@ class PodcastSubscribing(
         fun subscribedId(feedUrl: String, serverId: Long?, loadedAt: Int, serverKnows: Boolean = true): Long? {
             val mark = justSubscribed[feedUrl]
             if (mark != null && (mark.revision > loadedAt || !serverKnows)) return mark.podcastId
-            if (serverId != null && (justUnsubscribed[serverId] ?: Int.MIN_VALUE) > loadedAt) return null
+            val unmark = justUnsubscribed[feedUrl]
+            if (serverId != null && unmark != null && unmark.revision > loadedAt) return null
             return serverId
         }
+
+        /** Whether a subscribe or an unsubscribe of [feedUrl] runs now: its row shows it busy. */
+        fun busy(feedUrl: String): Boolean = feedUrl in pending || feedUrl in leaving.values
     }
 
     private val mutable = MutableStateFlow(State())
@@ -75,6 +88,9 @@ class PodcastSubscribing(
     val state: StateFlow<State> = mutable.asStateFlow()
 
     private val session = AtomicInteger()
+
+    /** Numbers every subscribe and unsubscribe in the order they start. */
+    private val starts = AtomicInteger()
 
     /** Unsubscribes running now, so a rebuilt show page can wait on the one its old page started. */
     private val leavingCalls = mutableMapOf<Long, CompletableDeferred<Result<Unit>>>()
@@ -86,10 +102,9 @@ class PodcastSubscribing(
     fun start(feedUrl: String, title: String): Boolean {
         val at = session.get()
         var started = false
-        var startedAt = 0
+        val order = starts.incrementAndGet()
         mutable.update { s ->
-            started = PodcastCharts.canStartSubscribe(feedUrl, s.pending)
-            startedAt = s.revision
+            started = PodcastCharts.canStartSubscribe(feedUrl, s.pending, s.leaving.values)
             if (started) s.copy(pending = s.pending + feedUrl, errors = s.errors - feedUrl) else s
         }
         if (!started) return false
@@ -98,10 +113,11 @@ class PodcastSubscribing(
                 val id = askSubscribe(feedUrl)
                 finish(at) {
                     val next = it.revision + 1
-                    // That show was unsubscribed while this answer was on its way: which
-                    // came last on the server is unknown, so mark nothing and let the
-                    // rows that reload ask the server.
-                    val overtaken = (it.justUnsubscribed[id] ?: Int.MIN_VALUE) > startedAt
+                    // An unsubscribe of this feed started after this subscribe and finished
+                    // before its answer: which came last on the server is unknown, so mark
+                    // nothing and let the rows that reload ask the server.
+                    val unmark = it.justUnsubscribed[feedUrl]
+                    val overtaken = unmark != null && unmark.started > order
                     val marks = if (overtaken) it.justSubscribed else it.justSubscribed + (feedUrl to Mark(id, next))
                     it.copy(justSubscribed = marks, pending = it.pending - feedUrl, revision = next)
                 }
@@ -117,35 +133,36 @@ class PodcastSubscribing(
     }
 
     /**
-     * Unsubscribes from the show [podcastId] and answers how it went. The call runs on
+     * Unsubscribes from the show [podcastId], whose feed is [feedUrl], and answers how it
+     * went. While it runs, that feed cannot be subscribed to. The call runs on
      * the app's scope: if the caller goes away first (Back, the phone turning), the
      * unsubscribe still finishes, clears what was marked here for that show and moves
      * the revision on, so every screen reloads. A second call while one runs waits on it.
      */
-    suspend fun unsubscribe(podcastId: Long): Result<Unit> = leave(podcastId, scope).await()
+    suspend fun unsubscribe(podcastId: Long, feedUrl: String): Result<Unit> = leave(podcastId, feedUrl, scope).await()
 
     /** The unsubscribe of [podcastId] still running, for a rebuilt show page to wait on. */
     fun running(podcastId: Long): Deferred<Result<Unit>>? = synchronized(leavingCalls) { leavingCalls[podcastId] }
 
-    private fun leave(podcastId: Long, on: CoroutineScope): Deferred<Result<Unit>> {
+    private fun leave(podcastId: Long, feedUrl: String, on: CoroutineScope): Deferred<Result<Unit>> {
         val at = session.get()
         val answer = synchronized(leavingCalls) {
             leavingCalls[podcastId]?.let { return it }
             CompletableDeferred<Result<Unit>>().also { leavingCalls[podcastId] = it }
         }
-        mutable.update { it.copy(leaving = it.leaving + podcastId) }
+        val order = starts.incrementAndGet()
+        mutable.update { it.copy(leaving = it.leaving + (podcastId to feedUrl)) }
         on.launch {
             var outcome: Result<Unit> = Result.failure(CancellationException("The unsubscribe did not finish."))
             try {
                 askUnsubscribe(podcastId)
                 outcome = Result.success(Unit)
                 finish(at) { s ->
-                    val feeds = s.justSubscribed.filterValues { it.podcastId == podcastId }.keys
                     val next = s.revision + 1
                     s.copy(
-                        justSubscribed = s.justSubscribed - feeds,
-                        justUnsubscribed = s.justUnsubscribed + (podcastId to next),
-                        errors = s.errors - feeds,
+                        justSubscribed = s.justSubscribed - feedUrl,
+                        justUnsubscribed = s.justUnsubscribed + (feedUrl to Unmark(next, order)),
+                        errors = s.errors - feedUrl,
                         leaving = s.leaving - podcastId,
                         revision = next,
                     )

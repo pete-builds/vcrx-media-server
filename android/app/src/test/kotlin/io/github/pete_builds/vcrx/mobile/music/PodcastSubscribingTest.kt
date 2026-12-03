@@ -80,7 +80,7 @@ class PodcastSubscribingTest {
         advanceUntilIdle()
         // The server committed the subscription as show 7; the answer is still on its way.
         // Meanwhile the show is unsubscribed, and that answer arrives first.
-        launch { subs.unsubscribe(7) }
+        launch { subs.unsubscribe(7, "f") }
         advanceUntilIdle()
         server.left(7)
         advanceUntilIdle()
@@ -119,9 +119,9 @@ class PodcastSubscribingTest {
         advanceUntilIdle()
         assertEquals(7L, subs.state.value.subscribedId("f", null, before))
         var told: Result<Unit>? = null
-        val page = launch { told = subs.unsubscribe(7) }
+        val page = launch { told = subs.unsubscribe(7, "f") }
         advanceUntilIdle()
-        assertEquals(setOf(7L), subs.state.value.leaving)
+        assertEquals(mapOf(7L to "f"), subs.state.value.leaving)
         page.cancel() // the show page is gone
         advanceUntilIdle()
         server.left(7)
@@ -141,13 +141,13 @@ class PodcastSubscribingTest {
         val server = SlowServer()
         val subs = owner(server)
         var first: Result<Unit>? = null
-        val page = launch { first = subs.unsubscribe(9) }
+        val page = launch { first = subs.unsubscribe(9, "n") }
         advanceUntilIdle()
         page.cancel()
         val running = subs.running(9)
         assertTrue(running != null)
         var second: Result<Unit>? = null
-        launch { second = subs.unsubscribe(9) }
+        launch { second = subs.unsubscribe(9, "n") }
         advanceUntilIdle()
         assertSame("a second tap waits on the same call", running, subs.running(9))
         server.left(9)
@@ -167,7 +167,7 @@ class PodcastSubscribingTest {
         advanceUntilIdle()
         val s0 = subs.state.value
         var told: Result<Unit>? = null
-        launch { told = subs.unsubscribe(7) }
+        launch { told = subs.unsubscribe(7, "f") }
         advanceUntilIdle()
         server.refuseLeave(7, IOException("The server did not answer."))
         advanceUntilIdle()
@@ -199,7 +199,7 @@ class PodcastSubscribingTest {
         val subs = owner(server)
         subs.start("f", "Harbor Laughs")
         subs.start("g", "Late Static")
-        launch { subs.unsubscribe(5) }
+        launch { subs.unsubscribe(5, "e") }
         advanceUntilIdle()
         // Signed out, or signed in as someone else, while all three are out.
         subs.reset()
@@ -228,7 +228,7 @@ class PodcastSubscribingTest {
         val subs = owner(server)
         // The row was loaded at revision 0 and the server said: subscribed, show 7.
         assertEquals(7L, subs.state.value.subscribedId("f", 7, 0))
-        launch { subs.unsubscribe(7) }
+        launch { subs.unsubscribe(7, "f") }
         advanceUntilIdle()
         server.left(7)
         advanceUntilIdle()
@@ -241,6 +241,67 @@ class PodcastSubscribingTest {
         server.answer("f", 7)
         advanceUntilIdle()
         assertEquals(7L, subs.state.value.subscribedId("f", 7, 0))
+    }
+
+    /**
+     * The server can give a show id to a new show once the last subscriber of the old
+     * one leaves. Unsubscribing show 7 (feed A) while feed B's subscribe is out, which
+     * then answers id 7, must not cost B its Subscribed mark: marks go by feed.
+     */
+    @Test
+    fun aReusedShowIdDoesNotOvertakeAnotherFeed() = runTest {
+        val server = SlowServer()
+        val subs = owner(server)
+        subs.start("b", "Feed B")
+        advanceUntilIdle()
+        launch { subs.unsubscribe(7, "a") }
+        advanceUntilIdle()
+        server.left(7)
+        advanceUntilIdle()
+        server.answer("b", 7)
+        advanceUntilIdle()
+        assertEquals("B keeps its mark", 7L, subs.state.value.subscribedId("b", null, 0))
+    }
+
+    /** Subscribe, unsubscribe, subscribe again to one feed, quickly: it ends Subscribed. */
+    @Test
+    fun subscribeUnsubscribeSubscribeEndsSubscribed() = runTest {
+        val server = SlowServer()
+        val subs = owner(server)
+        subs.start("f", "Harbor Laughs")
+        server.answer("f", 7)
+        advanceUntilIdle()
+        launch { subs.unsubscribe(7, "f") }
+        advanceUntilIdle()
+        server.left(7)
+        advanceUntilIdle()
+        server.answers.remove("f")
+        assertTrue(subs.start("f", "Harbor Laughs"))
+        server.answer("f", 7)
+        advanceUntilIdle()
+        val s = subs.state.value
+        assertEquals("a row loaded before it all", 7L, s.subscribedId("f", null, 0))
+        assertEquals("a row loaded between the unsubscribe and the second subscribe", 7L, s.subscribedId("f", null, 2))
+    }
+
+    /** While a feed's unsubscribe runs, Subscribe on it is refused and its rows show it busy. */
+    @Test
+    fun noSubscribeWhileThatFeedIsLeaving() = runTest {
+        val server = SlowServer()
+        val subs = owner(server)
+        launch { subs.unsubscribe(7, "f") }
+        advanceUntilIdle()
+        assertTrue(subs.state.value.busy("f"))
+        assertFalse("refused while the unsubscribe runs", subs.start("f", "Harbor Laughs"))
+        assertTrue("another feed is free", subs.start("g", "Late Static"))
+        server.left(7)
+        advanceUntilIdle()
+        assertFalse(subs.state.value.busy("f"))
+        assertTrue("free again once it finished", subs.start("f", "Harbor Laughs"))
+        server.answer("g", 8)
+        server.answer("f", 9)
+        advanceUntilIdle()
+        assertEquals(listOf("-7", "g", "f"), server.asked)
     }
 
     /** An older server's search results carry no subscribed flag: a show subscribed here never flips back to Subscribe. */

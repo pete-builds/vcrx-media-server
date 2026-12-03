@@ -13,6 +13,8 @@ data class Podcast(
     val title: String = "",
     val author: String = "",
     val description: String = "",
+    /** The feed's address as the server stores it, the key Popular cards and search results use. */
+    @SerialName("feed_url") val feedUrl: String = "",
     val explicit: Boolean = false,
     @SerialName("has_artwork") val hasArtwork: Boolean = false,
     @SerialName("artwork_url") val artworkUrl: String? = null,

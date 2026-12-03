@@ -441,7 +441,7 @@ private fun ChartRow(category: PodcastCategory, subs: Subscribing, onShow: (Long
 @Composable
 private fun ChartCard(show: PodcastChartShow, loadedAt: Int, subs: Subscribing, onShow: (Long) -> Unit) {
     val id = subs.state.subscribedId(show.feedUrl, PodcastCharts.serverId(show.subscribed, show.podcastId), loadedAt)
-    val busy = show.feedUrl in subs.state.pending
+    val busy = subs.state.busy(show.feedUrl)
     Column(Modifier.width(140.dp).clickable(enabled = id != null) { id?.let(onShow) }) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)).background(Brand.SurfaceHigh), contentAlignment = Alignment.Center) {
             Text(PodcastCharts.initial(show.title), style = MaterialTheme.typography.headlineLarge, color = Brand.Muted)
@@ -521,7 +521,7 @@ private fun CategoryPicker(categories: PodcastCategories, onSaved: (PodcastCateg
 private fun SearchResultRow(r: PodcastSearchResult, loadedAt: Int, subs: Subscribing, onShow: (Long) -> Unit) {
     // An older server sends no subscribed flag: it cannot say, so a show subscribed here stays Subscribed.
     val id = subs.state.subscribedId(r.feedUrl, PodcastCharts.serverId(r.subscribed, r.podcastId), loadedAt, serverKnows = r.subscribed != null)
-    val busy = r.feedUrl in subs.state.pending
+    val busy = subs.state.busy(r.feedUrl)
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
@@ -687,7 +687,7 @@ fun ShowScreen(podcastId: Long, remote: MusicRemote?, onPlaying: () -> Unit, onG
                         // The unsubscribe runs on the app's scope: Back or a rotation now
                         // leaves it to finish, and the Podcasts screen reloads when it does.
                         scope.launch {
-                            graph.podcastSubscribing.unsubscribe(p.id)
+                            graph.podcastSubscribing.unsubscribe(p.id, p.feedUrl)
                                 .onSuccess { onGone() }
                                 .onFailure { error = it.message ?: "Could not unsubscribe." }
                         }
