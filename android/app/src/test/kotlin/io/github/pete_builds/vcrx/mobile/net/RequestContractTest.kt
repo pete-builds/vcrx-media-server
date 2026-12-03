@@ -47,6 +47,7 @@ class RequestContractTest {
         Body("post", "/api/v1/audiobooks/files/{file_id}/sessions", AudiobookListenRequest.serializer()),
         Body("put", "/api/v1/audiobooks/books/{book_id}/progress", AudiobookProgressRequest.serializer()),
         Body("post", "/api/v1/podcasts", PodcastSubscribeRequest.serializer()),
+        Body("put", "/api/v1/podcasts/categories", PodcastCategoriesRequest.serializer()),
         Body("put", "/api/v1/podcasts/episodes/{episode_id}/progress", PodcastProgressRequest.serializer()),
         Body("put", "/api/v1/podcasts/episodes/{episode_id}/played", PodcastPlayedRequest.serializer()),
     )
@@ -73,6 +74,9 @@ class RequestContractTest {
         Answer("post", "/api/v1/podcasts", "201", PodcastResult.serializer()),
         Answer("get", "/api/v1/podcasts/new", "200", PodcastEpisodesResponse.serializer()),
         Answer("get", "/api/v1/podcasts/search", "200", PodcastSearchResponse.serializer()),
+        Answer("get", "/api/v1/podcasts/categories", "200", PodcastCategories.serializer()),
+        Answer("put", "/api/v1/podcasts/categories", "200", PodcastCategories.serializer()),
+        Answer("get", "/api/v1/podcasts/charts/{genre_id}", "200", PodcastChart.serializer()),
         Answer("get", "/api/v1/podcasts/shows/{podcast_id}", "200", PodcastShowResponse.serializer()),
         Answer("post", "/api/v1/podcasts/shows/{podcast_id}/refresh", "200", PodcastResult.serializer()),
         Answer("get", "/api/v1/podcasts/episodes/{episode_id}", "200", PodcastEpisodeResponse.serializer()),

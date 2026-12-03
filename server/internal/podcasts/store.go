@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -608,4 +610,57 @@ func (s *Store) OPML(ctx context.Context, v Viewer) ([][2]string, error) {
 		out = append(out, [2]string{p.Title, p.FeedURL})
 	}
 	return out, nil
+}
+
+// SubscribedFeeds are the feed URLs of the shows v subscribes to and may
+// see, with each show's id.
+func (s *Store) SubscribedFeeds(ctx context.Context, v Viewer) (map[string]int64, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT p.feed_url, p.id FROM podcast_subscriptions sub JOIN podcasts p ON p.id = sub.podcast_id
+		WHERE sub.user_id = ?`+v.explicitCond("p.explicit"), v.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]int64{}
+	for rows.Next() {
+		var feed string
+		var id int64
+		if err := rows.Scan(&feed, &id); err != nil {
+			return nil, err
+		}
+		out[feed] = id
+	}
+	return out, rows.Err()
+}
+
+// Categories are the genre ids the user picked for their Popular rows, in the
+// order picked, and whether they have chosen at all.
+func (s *Store) Categories(ctx context.Context, userID int64) ([]int, bool, error) {
+	var list string
+	err := s.DB.QueryRowContext(ctx, `SELECT genre_ids FROM podcast_categories WHERE user_id = ?`, userID).Scan(&list)
+	if errors.Is(err, sql.ErrNoRows) {
+		return []int{}, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	out := []int{}
+	for _, f := range strings.Split(list, ",") {
+		if id, err := strconv.Atoi(strings.TrimSpace(f)); err == nil && id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out, true, nil
+}
+
+// SetCategories replaces the user's picked genre ids; none is still a choice.
+func (s *Store) SetCategories(ctx context.Context, userID int64, ids []int) error {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.Itoa(id)
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO podcast_categories (user_id, genre_ids, chosen_at) VALUES (?, ?, ?)
+		ON CONFLICT (user_id) DO UPDATE SET genre_ids = excluded.genre_ids, chosen_at = excluded.chosen_at`,
+		userID, strings.Join(parts, ","), s.now().UnixMilli())
+	return err
 }

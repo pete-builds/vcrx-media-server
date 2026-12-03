@@ -63,18 +63,31 @@ func (s *Service) SearchDirectory(ctx context.Context, v Viewer, term string) ([
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&body); err != nil {
 		return nil, fmt.Errorf("search: %w", err)
 	}
-	out := []SearchResult{}
+	// Each feed once: the directory can list one feed twice. The first listing
+	// gives the title and author; the feed is explicit if any listing of it
+	// says so, so a kids profile never sees a feed Apple flagged anywhere.
+	var all []SearchResult
+	at := map[string]int{}
 	for _, r := range body.Results {
-		feed := httpURL(r.FeedURL)
+		feed := feedKey(httpURL(r.FeedURL))
 		if feed == "" {
 			continue
 		}
 		ex := strings.EqualFold(r.CollectionExplicitness, "explicit")
-		if ex && v.NoExplicit {
+		if i, ok := at[feed]; ok {
+			all[i].Explicit = all[i].Explicit || ex
 			continue
 		}
-		out = append(out, SearchResult{Title: clip(clean(r.CollectionName), maxTitle), Author: clip(clean(r.ArtistName), maxTitle),
+		at[feed] = len(all)
+		all = append(all, SearchResult{Title: clip(clean(r.CollectionName), maxTitle), Author: clip(clean(r.ArtistName), maxTitle),
 			FeedURL: feed, Genre: clip(clean(r.PrimaryGenreName), 100), Explicit: ex})
+	}
+	out := []SearchResult{}
+	for _, r := range all {
+		if r.Explicit && v.NoExplicit {
+			continue
+		}
+		out = append(out, r)
 	}
 	return out, nil
 }

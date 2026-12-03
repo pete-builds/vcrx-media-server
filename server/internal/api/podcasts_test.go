@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,15 @@ type podcastHost struct {
 	podcast, episode        int64 // the explicit show and its episode, once the walk subscribes
 	explicitTitle, epTitle  string
 	cleanTitle, cleanEpName string
+	// genresAsked are the genre ids Apple's chart was asked for.
+	mu          sync.Mutex
+	genresAsked []string
+}
+
+func (h *podcastHost) asked() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]string(nil), h.genresAsked...)
 }
 
 func podcastFeed(base, title, explicit, episode, audio string) string {
@@ -66,12 +76,25 @@ func withPodcasts(t *testing.T, f *fixture) *podcastHost {
 			// A host that answers with a page instead of audio.
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = io.WriteString(w, "<script>alert(1)</script>")
+		case "/lookup":
+			_, _ = fmt.Fprintf(w, `{"results":[
+				{"collectionId":501,"collectionName":%q,"artistName":"Walk Host","feedUrl":"%s/after-dark.xml","collectionExplicitness":"explicit"},
+				{"collectionId":502,"collectionName":%q,"artistName":"Walk Host","feedUrl":"%s/mornings.xml","collectionExplicitness":"notExplicit"}]}`,
+				h.explicitTitle, base, h.cleanTitle, base)
 		case "/search":
 			_, _ = fmt.Fprintf(w, `{"results":[
 				{"collectionName":%q,"artistName":"Walk Host","feedUrl":"%s/after-dark.xml","collectionExplicitness":"explicit"},
 				{"collectionName":%q,"artistName":"Walk Host","feedUrl":"%s/mornings.xml","collectionExplicitness":"notExplicit"}]}`,
 				h.explicitTitle, base, h.cleanTitle, base)
 		default:
+			// Apple's chart: /rss/toppodcasts/limit=n/genre=id/json.
+			if rest, ok := strings.CutPrefix(r.URL.Path, "/rss/toppodcasts/"); ok {
+				h.mu.Lock()
+				h.genresAsked = append(h.genresAsked, rest)
+				h.mu.Unlock()
+				_, _ = io.WriteString(w, `{"feed":{"entry":[{"id":{"attributes":{"im:id":"501"}}},{"id":{"attributes":{"im:id":"502"}}}]}}`)
+				return
+			}
 			http.NotFound(w, r)
 		}
 	}))
@@ -79,6 +102,7 @@ func withPodcasts(t *testing.T, f *fixture) *podcastHost {
 	h.explicitURL, h.cleanURL = h.srv.URL+"/after-dark.xml", h.srv.URL+"/mornings.xml"
 	svc := podcasts.NewService(&podcasts.Store{DB: f.db}, podcasts.Guard{AllowHosts: []string{strings.TrimPrefix(h.srv.URL, "http://")}}, t.TempDir())
 	svc.Search, svc.SearchURL = true, h.srv.URL+"/search"
+	svc.ChartURL, svc.LookupURL = h.srv.URL+"/rss/toppodcasts", h.srv.URL+"/lookup"
 	svc.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	f.srv.Podcasts = &Podcasts{Service: svc}
 	return h
@@ -299,7 +323,7 @@ func TestPodcastsHideExplicitFromAKidsProfile(t *testing.T) {
 	if r := f.do("PUT", fmt.Sprintf("/api/v1/admin/users/%d/policy", friend), f.adminTok, map[string]any{"max_content_rating": "PG"}); r.code != 204 {
 		t.Fatalf("policy: %d %s", r.code, r.body)
 	}
-	for _, path := range []string{"/api/v1/podcasts", "/api/v1/podcasts/new", "/api/v1/podcasts/search?q=walk", "/api/v1/podcasts/opml"} {
+	for _, path := range []string{"/api/v1/podcasts", "/api/v1/podcasts/new", "/api/v1/podcasts/search?q=walk", "/api/v1/podcasts/opml", "/api/v1/podcasts/charts/1303"} {
 		r := f.do("GET", path, f.friendTok, nil)
 		if r.code != 200 || strings.Contains(string(r.body), h.explicitTitle) || strings.Contains(string(r.body), h.epTitle) {
 			t.Errorf("%s: %d %s", path, r.code, r.body)
@@ -315,5 +339,120 @@ func TestPodcastsHideExplicitFromAKidsProfile(t *testing.T) {
 	r := f.do("POST", "/api/v1/podcasts/opml", f.friendTok, rawBody(opml))
 	if r.code != 200 || !strings.Contains(string(r.body), `"already":1`) || !strings.Contains(string(r.body), "Marked explicit") {
 		t.Errorf("opml import: %d %s", r.code, r.body)
+	}
+}
+
+// Categories are each person's own (an account and a household profile on
+// the same server keep separate picks), only listed ids are taken, and a
+// Popular row marks the caller's own subscriptions. Only the listed genres
+// are ever asked of Apple.
+func TestPodcastCategoriesAndCharts(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	h := withPodcasts(t, f)
+	type cats struct {
+		Categories []struct {
+			ID   int
+			Name string
+		}
+		Picked []int
+		Chosen bool
+	}
+	get := func(tok string) cats {
+		t.Helper()
+		var c cats
+		r := f.do("GET", "/api/v1/podcasts/categories", tok, nil)
+		r.json(t, &c)
+		if r.code != 200 {
+			t.Fatalf("categories: %d %s", r.code, r.body)
+		}
+		return c
+	}
+	c := get(f.friendTok)
+	if c.Chosen || c.Picked == nil || len(c.Picked) != 0 || len(c.Categories) != len(podcasts.Genres) || c.Categories[0].Name != "Arts" {
+		t.Fatalf("before choosing: %+v", c)
+	}
+	r := f.do("PUT", "/api/v1/podcasts/categories", f.friendTok, map[string]any{"picked": []int{1488, 1303, 1488}})
+	if r.code != 200 || !strings.Contains(string(r.body), `"picked":[1488,1303]`) || !strings.Contains(string(r.body), `"chosen":true`) {
+		t.Fatalf("save: %d %s", r.code, r.body)
+	}
+	if c := get(f.friendTok); !c.Chosen || fmt.Sprint(c.Picked) != "[1488 1303]" {
+		t.Fatalf("after saving: %+v", c)
+	}
+	if c := get(f.adminTok); c.Chosen || len(c.Picked) != 0 {
+		t.Fatalf("the admin has the friend's picks: %+v", c)
+	}
+	for _, bad := range []any{map[string]any{"picked": []int{1303, 4242}}, map[string]any{}, map[string]any{"picked": "1303"},
+		map[string]any{"picked": []int{1303}, "extra": 1}, map[string]any{"picked": append(make([]int, 0, 20), 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303,
+			1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303)}} {
+		if r := f.do("PUT", "/api/v1/podcasts/categories", f.friendTok, bad); r.code != 400 {
+			t.Errorf("bad picks %v: %d %s", bad, r.code, r.body)
+		}
+	}
+	if c := get(f.friendTok); fmt.Sprint(c.Picked) != "[1488 1303]" {
+		t.Fatalf("a refused save changed the picks: %+v", c)
+	}
+	if r := f.do("PUT", "/api/v1/podcasts/categories", f.adminTok, map[string]any{"picked": []int{}}); r.code != 200 || !strings.Contains(string(r.body), `"picked":[]`) {
+		t.Fatalf("choosing none: %d %s", r.code, r.body)
+	}
+	if c := get(f.adminTok); !c.Chosen || len(c.Picked) != 0 {
+		t.Fatalf("after choosing none: %+v", c)
+	}
+
+	type chart struct {
+		Category struct {
+			ID   int
+			Name string
+		}
+		Shows []struct {
+			Title      string
+			FeedURL    string `json:"feed_url"`
+			Explicit   bool
+			Subscribed bool
+			PodcastID  int64 `json:"podcast_id"`
+		}
+	}
+	var ch chart
+	r = f.do("GET", "/api/v1/podcasts/charts/1303", f.friendTok, nil)
+	r.json(t, &ch)
+	if r.code != 200 || ch.Category.Name != "Comedy" || len(ch.Shows) != 2 || ch.Shows[0].Title != h.explicitTitle || !ch.Shows[0].Explicit ||
+		ch.Shows[1].FeedURL != h.cleanURL || ch.Shows[1].Subscribed {
+		t.Fatalf("chart: %d %s", r.code, r.body)
+	}
+	show, _ := h.subscribe(t, f, f.friendTok, h.cleanURL)
+	r = f.do("GET", "/api/v1/podcasts/charts/1303", f.friendTok, nil)
+	r.json(t, &ch)
+	if !ch.Shows[1].Subscribed || ch.Shows[1].PodcastID != show || ch.Shows[0].Subscribed || strings.Contains(string(r.body), `"podcast_id":0`) {
+		t.Fatalf("after subscribing: %s", r.body)
+	}
+	r = f.do("GET", "/api/v1/podcasts/charts/1303", f.adminTok, nil)
+	r.json(t, &ch)
+	if ch.Shows[1].Subscribed {
+		t.Fatalf("the admin sees the friend's subscription: %s", r.body)
+	}
+	for _, path := range []string{"/api/v1/podcasts/charts/4242", "/api/v1/podcasts/charts/0", "/api/v1/podcasts/charts/x", "/api/v1/podcasts/charts/4294968599"} {
+		if r := f.do("GET", path, f.friendTok, nil); r.code != 404 {
+			t.Errorf("%s: %d %s", path, r.code, r.body)
+		}
+	}
+	if got := h.asked(); fmt.Sprint(got) != "[limit=30/genre=1303/json]" {
+		t.Fatalf("Apple was asked for %q", got)
+	}
+
+	// Search off: the categories and charts answer as search does.
+	f.srv.Podcasts.Service.Search = false
+	offRoutes := []struct{ method, path string }{{"GET", "/api/v1/podcasts/categories"}, {"PUT", "/api/v1/podcasts/categories"},
+		{"GET", "/api/v1/podcasts/charts/1303"}, {"GET", "/api/v1/podcasts/charts/x"}}
+	for _, rt := range offRoutes {
+		if r := f.do(rt.method, rt.path, f.friendTok, map[string]any{"picked": []int{1303}}); r.code != 404 || !strings.Contains(string(r.body), "search_off") {
+			t.Errorf("%s %s with search off: %d %s", rt.method, rt.path, r.code, r.body)
+		}
+	}
+	// Podcasts off: every one says so, whatever the id.
+	f.srv.Podcasts = nil
+	for _, rt := range offRoutes {
+		if r := f.do(rt.method, rt.path, f.friendTok, map[string]any{"picked": []int{1303}}); r.code != 404 || !strings.Contains(string(r.body), "podcasts_off") {
+			t.Errorf("%s %s with podcasts off: %d %s", rt.method, rt.path, r.code, r.body)
+		}
 	}
 }

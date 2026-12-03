@@ -113,6 +113,9 @@ var noItemRoutes = map[string]string{
 	"GET /api/v1/layout/home":    "the caller's own Home row order, row kinds only",
 	"PUT /api/v1/layout/home":    "saves the caller's own Home row order, row kinds only",
 	"DELETE /api/v1/layout/home": "resets the caller's own Home row order, row kinds only",
+	// Podcast categories: Apple's genre names and the caller's own picks of them.
+	"GET /api/v1/podcasts/categories": "the podcast categories and the caller's own picks, genre names only",
+	"PUT /api/v1/podcasts/categories": "saves the caller's own picked podcast categories, genre ids only",
 }
 
 // externalRoutes take ids that name something outside this server's library
@@ -138,6 +141,8 @@ var externalRoutes = map[string]string{
 // file or stream must prove it answers 404 for a hidden one.
 var listParamRoutes = map[string]string{
 	"GET /api/v1/rows/{row_id}": "a Home row id (trending, genre:Drama); the row lists titles under the caller's policy",
+	// The id is one of Apple's podcast genres, not anything of this server's.
+	"GET /api/v1/podcasts/charts/{genre_id}": "an Apple podcast genre id; the row leaves out explicit shows under the caller's policy",
 }
 
 type probe struct {
@@ -602,6 +607,7 @@ func (w *walkFixture) podcastProbes() []probe {
 		at("GET /api/v1/podcasts").hides(h.explicitTitle),
 		at("GET /api/v1/podcasts/new").hides(h.epTitle),
 		at("GET /api/v1/podcasts/search").query("q=walk").hides(h.explicitTitle),
+		at("GET /api/v1/podcasts/charts/{genre_id}", 1303).hides(h.explicitTitle),
 		at("GET /api/v1/podcasts/opml").hides(h.explicitTitle),
 		at("POST /api/v1/podcasts/opml").with(rawBody(opml)).hides(`"already":1`),
 		at("GET /api/v1/podcasts/shows/{podcast_id}", h.podcast),

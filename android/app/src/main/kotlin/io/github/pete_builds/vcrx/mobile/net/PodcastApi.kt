@@ -33,6 +33,16 @@ suspend fun ServerApi.podcastSearch(query: String): List<PodcastSearchResult> {
     return send(Request.Builder().url(u).build(), PodcastSearchResponse.serializer()).results
 }
 
+/** The podcast categories and the person's picks; only when GET /me says podcast_search. */
+suspend fun ServerApi.podcastCategories(): PodcastCategories = get("/api/v1/podcasts/categories", PodcastCategories.serializer())
+
+/** Saves the person's picked categories, in the order their rows show; an empty list is a choice of none. */
+suspend fun ServerApi.podcastSetCategories(picked: List<Int>): PodcastCategories =
+    send(put("/api/v1/podcasts/categories", PodcastCategoriesRequest(picked), PodcastCategoriesRequest.serializer()), PodcastCategories.serializer())
+
+/** A category's Popular row, fetched from Apple's charts by the server, never by the phone. */
+suspend fun ServerApi.podcastChart(genreId: Int): PodcastChart = get("/api/v1/podcasts/charts/$genreId", PodcastChart.serializer())
+
 suspend fun ServerApi.podcastUnsubscribe(podcastId: Long) {
     send<Unit>(Request.Builder().url(url("/api/v1/podcasts/shows/$podcastId")).delete().build(), null)
 }

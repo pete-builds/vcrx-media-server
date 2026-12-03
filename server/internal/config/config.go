@@ -59,7 +59,8 @@ type PodcastsSpec struct {
 	// MaxEpisodes is how many of a feed's newest episodes are kept (500 by default).
 	MaxEpisodes int `yaml:"max_episodes"`
 	// Search turns on finding shows in Apple's podcast directory, which sends
-	// the search words to itunes.apple.com. Off by default.
+	// the search words to itunes.apple.com, and the Popular rows, which ask
+	// Apple's podcast charts for the genres people pick. Off by default.
 	Search bool `yaml:"search"`
 	// AllowHosts are host:port pairs fetched even though they are not public
 	// addresses. For development only (scripts/dev-server.sh serves a sample

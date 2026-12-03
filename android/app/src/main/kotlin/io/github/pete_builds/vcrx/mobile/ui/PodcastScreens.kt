@@ -2,17 +2,22 @@ package io.github.pete_builds.vcrx.mobile.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -20,12 +25,18 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -36,10 +47,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,23 +62,34 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.pete_builds.vcrx.mobile.R
 import io.github.pete_builds.vcrx.mobile.graph
 import io.github.pete_builds.vcrx.mobile.music.Opml
+import io.github.pete_builds.vcrx.mobile.music.PodcastCharts
 import io.github.pete_builds.vcrx.mobile.music.PodcastPlayback
+import io.github.pete_builds.vcrx.mobile.music.PodcastSubscribing
 import io.github.pete_builds.vcrx.mobile.net.ApiException
+import io.github.pete_builds.vcrx.mobile.net.PodcastCategories
+import io.github.pete_builds.vcrx.mobile.net.PodcastCategory
+import io.github.pete_builds.vcrx.mobile.net.PodcastChartShow
 import io.github.pete_builds.vcrx.mobile.net.PodcastEpisode
 import io.github.pete_builds.vcrx.mobile.net.PodcastSearchResult
 import io.github.pete_builds.vcrx.mobile.net.episodeArtworkUrl
 import io.github.pete_builds.vcrx.mobile.net.podcastArtworkUrl
+import io.github.pete_builds.vcrx.mobile.net.podcastCategories
+import io.github.pete_builds.vcrx.mobile.net.podcastChart
 import io.github.pete_builds.vcrx.mobile.net.podcastExportOpml
 import io.github.pete_builds.vcrx.mobile.net.podcastImportOpml
 import io.github.pete_builds.vcrx.mobile.net.podcastNewEpisodes
 import io.github.pete_builds.vcrx.mobile.net.podcastRefresh
 import io.github.pete_builds.vcrx.mobile.net.podcastSearch
+import io.github.pete_builds.vcrx.mobile.net.podcastSetCategories
 import io.github.pete_builds.vcrx.mobile.net.podcastSetPlayed
 import io.github.pete_builds.vcrx.mobile.net.podcastShow
 import io.github.pete_builds.vcrx.mobile.net.podcastSubscribe
@@ -81,18 +106,91 @@ import kotlinx.coroutines.withContext
 /** "Nov 3, 2026", in the phone's own format. */
 private fun formatDate(ms: Long?): String? = ms?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it)) }
 
-/** Podcasts: new episodes across every show, the shows subscribed to, and Add podcast. */
+/**
+ * What the Podcasts screen's cards and search results need to offer Subscribe: the
+ * session's subscriptions ([PodcastSubscribing], held by AppGraph, so a rotation or a
+ * trip away and back keeps what was started) and a way to start one.
+ */
+@Stable
+private class Subscribing(val state: PodcastSubscribing.State, val start: (feedUrl: String, title: String) -> Unit)
+
+/**
+ * Podcasts: a search box on top when the server searches the podcast directory,
+ * then new episodes across every show, the shows subscribed to, and (with search)
+ * Popular rows for the categories this person picked, which they are asked for
+ * the first time they open Podcasts.
+ */
 @Composable
 fun PodcastsScreen(onShow: (Long) -> Unit, onAdd: () -> Unit, remote: MusicRemote?, onPlaying: () -> Unit) {
     val graph = LocalContext.current.graph
+    val me by graph.me.collectAsState()
+    val discover = PodcastCharts.offered(me)
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var reload by remember { mutableIntStateOf(0) }
+    var query by rememberSaveable { mutableStateOf("") }
+    // What was searched: a search goes to Apple through the server, so only on the keyboard's search key.
+    var searched by rememberSaveable { mutableStateOf("") }
+    val subscribing by graph.podcastSubscribing.state.collectAsState()
+    val subs = remember(subscribing) { Subscribing(subscribing) { feedUrl, title -> graph.podcastSubscribing.start(feedUrl, title) } }
+    // The screen's one copy of the person's categories, for the first-open picker and the Popular tab.
+    var categories by remember { mutableStateOf(PodcastCharts.CategoryState()) }
+    var picking by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    suspend fun loadCategories() {
+        val startedAt = categories.revision
+        categories = categories.startLoad()
+        try {
+            val answer = graph.api.podcastCategories()
+            // Read the state again after the wait: a save may have landed meanwhile, and wins.
+            categories = categories.loaded(startedAt, answer)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            categories = categories.loadFailed(startedAt, e.message ?: "Something went wrong.")
+        }
+    }
+    LaunchedEffect(discover) {
+        if (discover) loadCategories()
+    }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
     Column(Modifier.fillMaxSize()) {
+        if (discover) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                placeholder = { Text("Search podcasts") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = {
+                    searched = query.trim()
+                    keyboard?.hide()
+                    focus.clearFocus()
+                }),
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+            )
+        }
+        if (discover && searched.isNotEmpty()) {
+            QuietButton("Back to podcasts", onClick = {
+                searched = ""
+                query = ""
+            }, modifier = Modifier.padding(horizontal = 8.dp))
+            Loadable("search:$searched", { PodcastCharts.eachFeedOnce(graph.api.podcastSearch(searched)) { it.feedUrl } }) { results ->
+                if (results.isEmpty()) return@Loadable Message("No shows found for \"$searched\".")
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(results, key = { it.feedUrl }) { r -> SearchResultRow(r, subs, onShow) }
+                }
+            }
+            return@Column
+        }
+        val labels = if (discover) listOf("New episodes", "Shows", "Popular") else listOf("New episodes", "Shows")
+        // Popular is gone when search is turned off on the server.
+        val current = if (tab < labels.size) tab else 0
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(listOf("New episodes", "Shows").withIndex().toList()) { (i, label) ->
+                items(labels.withIndex().toList()) { (i, label) ->
                     FilterChip(
-                        selected = tab == i,
+                        selected = current == i,
                         onClick = { tab = i },
                         label = { Text(label) },
                         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Brand.Tint),
@@ -102,15 +200,14 @@ fun PodcastsScreen(onShow: (Long) -> Unit, onAdd: () -> Unit, remote: MusicRemot
             IconButton(onClick = onAdd) { Icon(Icons.Filled.Add, "Add a podcast") }
             OpmlMenu(onImported = { reload++ })
         }
-        if (tab == 0) {
-            Loadable("new$reload", { graph.api.podcastNewEpisodes() }) { episodes ->
+        when (current) {
+            0 -> Loadable("new$reload", { graph.api.podcastNewEpisodes() }) { episodes ->
                 if (episodes.isEmpty()) return@Loadable Message("No new episodes in the last 30 days.")
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(episodes, key = { it.id }) { e -> EpisodeRow(e, remote, onPlaying, withShow = true, onChanged = { reload++ }) }
                 }
             }
-        } else {
-            Loadable("shows$reload", { graph.api.podcasts() }) { shows ->
+            1 -> Loadable("shows$reload:${subs.state.done.size}", { graph.api.podcasts() }) { shows ->
                 if (shows.isEmpty()) return@Loadable Message("No podcasts yet. Tap + to add one by its feed's address.")
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(150.dp),
@@ -133,7 +230,197 @@ fun PodcastsScreen(onShow: (Long) -> Unit, onAdd: () -> Unit, remote: MusicRemot
                     }
                 }
             }
+            else -> PopularTab(categories, subs, onShow, onChoose = { picking = true }, onRetry = { scope.launch { loadCategories() } })
         }
+    }
+    val c = categories.value
+    if (c != null && (picking || PodcastCharts.shouldAsk(c))) {
+        CategoryPicker(
+            c,
+            onSaved = {
+                // A save always wins: a load that started before it is ignored when it answers.
+                categories = categories.saved(it)
+                picking = false
+                if (PodcastCharts.pickedRows(it).isNotEmpty()) tab = 2
+            },
+            onDismiss = { picking = false },
+        )
+    }
+}
+
+/**
+ * The Popular tab: a row of the chart for each category this person picked, in the
+ * order they picked them, and a way to change the categories. The categories are the
+ * screen's: Try again shows only after its load failed.
+ */
+@Composable
+private fun PopularTab(
+    categories: PodcastCharts.CategoryState,
+    subs: Subscribing,
+    onShow: (Long) -> Unit,
+    onChoose: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val value = categories.value
+    if (value == null) {
+        val failed = categories.failed
+        if (failed != null && !categories.loading) {
+            Centered {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(failed, color = Brand.Muted)
+                    BrandButton("Try again", onClick = onRetry)
+                }
+            }
+        } else {
+            Centered { CircularProgressIndicator(color = Brand.Green) }
+        }
+        return
+    }
+    val rows = PodcastCharts.pickedRows(value)
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item(key = "choose") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (rows.isEmpty()) "Pick the kinds of shows you like to see what is popular in each." else "From Apple's podcast charts.",
+                    color = Brand.Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
+                )
+                QuietButton(if (rows.isEmpty()) "Choose categories" else "Categories", onClick = onChoose)
+            }
+        }
+        items(rows, key = { it.id }) { category -> ChartRow(category, subs, onShow) }
+    }
+}
+
+/** One category's Popular row. It loads on its own, so one slow chart does not hold up the others. */
+@Composable
+private fun ChartRow(category: PodcastCategory, subs: Subscribing, onShow: (Long) -> Unit) {
+    val graph = LocalContext.current.graph
+    var attempt by remember { mutableIntStateOf(0) }
+    val state by produceState<Load<List<PodcastChartShow>>>(Load.Loading, category.id, attempt) {
+        value = Load.Loading
+        value = try {
+            Load.Ready(PodcastCharts.eachFeedOnce(graph.api.podcastChart(category.id).shows) { it.feedUrl })
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Load.Failed(e.message ?: "Something went wrong.")
+        }
+    }
+    Column(Modifier.padding(top = 12.dp)) {
+        Text(PodcastCharts.rowTitle(category), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        when (val s = state) {
+            Load.Loading -> Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Brand.Green) }
+            is Load.Failed -> Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(s.message, color = Brand.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                QuietButton("Try again", onClick = { attempt++ })
+            }
+            is Load.Ready -> {
+                if (s.value.isEmpty()) {
+                    Text("Nothing in this chart right now.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
+                }
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(s.value, key = { it.feedUrl }) { show -> ChartCard(show, subs, onShow) }
+                }
+            }
+        }
+    }
+}
+
+/** A chart show: its letter tile, title and author, and Subscribe, which turns into Subscribed and opens the show. */
+@Composable
+private fun ChartCard(show: PodcastChartShow, subs: Subscribing, onShow: (Long) -> Unit) {
+    val id = PodcastCharts.subscribedId(show, subs.state.done)
+    val busy = show.feedUrl in subs.state.pending
+    Column(Modifier.width(140.dp).clickable(enabled = id != null) { id?.let(onShow) }) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)).background(Brand.SurfaceHigh), contentAlignment = Alignment.Center) {
+            Text(PodcastCharts.initial(show.title), style = MaterialTheme.typography.headlineLarge, color = Brand.Muted)
+        }
+        Text(show.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+        val note = PodcastCharts.note(show)
+        if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall, color = Brand.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (id != null) {
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(Icons.Filled.Check, null, tint = Brand.Green, modifier = Modifier.size(16.dp))
+                Text("Subscribed", color = Brand.Green, style = MaterialTheme.typography.labelLarge)
+            }
+        } else {
+            BrandButton(if (busy) "Adding" else "Subscribe", enabled = !busy, onClick = { subs.start(show.feedUrl, show.title) }, modifier = Modifier.padding(top = 6.dp))
+        }
+        subs.state.errors[show.feedUrl]?.let { Text(it, color = Brand.Error, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis) }
+    }
+}
+
+/**
+ * Pick categories: Apple's top-level podcast genres, as chips. On first open Skip saves
+ * a choice of none, so the question is asked once; Categories on the Popular tab
+ * brings it back.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CategoryPicker(categories: PodcastCategories, onSaved: (PodcastCategories) -> Unit, onDismiss: () -> Unit) {
+    val graph = LocalContext.current.graph
+    val scope = rememberCoroutineScope()
+    var picked by remember(categories) { mutableStateOf(categories.picked) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val first = !categories.chosen
+    fun save(ids: List<Int>) {
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                onSaved(graph.api.podcastSetCategories(ids))
+            } catch (e: ApiException) {
+                error = e.message
+            } finally {
+                busy = false
+            }
+        }
+    }
+    AlertDialog(
+        // On first open a tap outside is a Skip, so the question is not asked on every visit.
+        onDismissRequest = { if (!busy) { if (first) save(emptyList()) else onDismiss() } },
+        title = { Text("What do you like to listen to?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Pick categories to see their popular podcasts. You can change them later from Popular.", color = Brand.Muted, style = MaterialTheme.typography.bodySmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    categories.categories.forEach { c ->
+                        FilterChip(
+                            selected = c.id in picked,
+                            onClick = { picked = PodcastCharts.toggle(picked, c.id) },
+                            label = { Text(c.name) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Brand.Tint),
+                        )
+                    }
+                }
+                error?.let { Text(it, color = Brand.Error) }
+            }
+        },
+        confirmButton = { BrandButton(if (busy) "Saving" else "Save", enabled = !busy, onClick = { save(picked) }) },
+        dismissButton = { QuietButton(if (first) "Skip" else "Cancel", enabled = !busy, onClick = { if (first) save(emptyList()) else onDismiss() }) },
+    )
+}
+
+/** A show the directory search found: its name, author, genre and Subscribe, then Subscribed, which opens it. */
+@Composable
+private fun SearchResultRow(r: PodcastSearchResult, subs: Subscribing, onShow: (Long) -> Unit) {
+    val id = subs.state.done[r.feedUrl]
+    val busy = r.feedUrl in subs.state.pending
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(r.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                FactLine(listOf(r.author, r.genre, "Explicit".takeIf { r.explicit }))
+            }
+            if (id != null) {
+                QuietButton("Subscribed", onClick = { onShow(id) })
+            } else {
+                QuietButton(if (busy) "Adding" else "Subscribe", enabled = !busy, onClick = { subs.start(r.feedUrl, r.title) })
+            }
+        }
+        subs.state.errors[r.feedUrl]?.let { Text(it, color = Brand.Error, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
@@ -280,6 +567,8 @@ fun ShowScreen(podcastId: Long, remote: MusicRemote?, onPlaying: () -> Unit, onG
                         scope.launch {
                             try {
                                 graph.api.podcastUnsubscribe(p.id)
+                                // Popular cards and search results stop showing it as Subscribed.
+                                graph.podcastSubscribing.forget(p.id)
                                 onGone()
                             } catch (e: ApiException) {
                                 error = e.message

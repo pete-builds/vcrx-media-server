@@ -98,4 +98,34 @@ class PodcastModelsTest {
         assertEquals(5L, subscribed.podcast.id)
         assertEquals("""{"url":"https://example.net/f"}""", json.encodeToString(PodcastSubscribeRequest.serializer(), PodcastSubscribeRequest("https://example.net/f")))
     }
+
+    @Test
+    fun categoriesAndAChart() {
+        val c = json.decodeFromString(
+            PodcastCategories.serializer(),
+            """{"categories":[{"id":1303,"name":"Comedy"},{"id":1489,"name":"News"}],"picked":[1489],"chosen":true,"newer":1}""",
+        )
+        assertEquals(listOf(1489), c.picked)
+        assertTrue(c.chosen)
+        assertEquals("Comedy", c.categories.first().name)
+        assertFalse(json.decodeFromString(PodcastCategories.serializer(), """{"categories":[],"picked":[]}""").chosen)
+        val chart = json.decodeFromString(
+            PodcastChart.serializer(),
+            """{"category":{"id":1303,"name":"Comedy"},"shows":[
+                {"title":"Harbor Laughs","author":"Ann","feed_url":"https://feeds.example.com/harbor.xml","genre":"Comedy","explicit":false,"subscribed":true,"podcast_id":7},
+                {"title":"Late Static","feed_url":"https://feeds.example.com/static.xml","explicit":true,"subscribed":false}]}""",
+        )
+        val (harbor, static) = chart.shows
+        assertEquals(7L, harbor.podcastId)
+        assertTrue(harbor.subscribed)
+        assertNull(static.podcastId)
+        assertTrue(static.explicit)
+        assertEquals("", static.author)
+    }
+
+    @Test
+    fun categoriesBodyIsTheListAlone() {
+        assertEquals("""{"picked":[1303,1489]}""", json.encodeToString(PodcastCategoriesRequest.serializer(), PodcastCategoriesRequest(listOf(1303, 1489))))
+        assertEquals("""{"picked":[]}""", json.encodeToString(PodcastCategoriesRequest.serializer(), PodcastCategoriesRequest(emptyList())))
+    }
 }

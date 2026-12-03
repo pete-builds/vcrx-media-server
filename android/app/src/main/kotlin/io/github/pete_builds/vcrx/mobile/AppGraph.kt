@@ -10,6 +10,7 @@ import io.github.pete_builds.vcrx.mobile.data.PhonePrefs
 import io.github.pete_builds.vcrx.mobile.data.PlaybackEventSender
 import io.github.pete_builds.vcrx.mobile.data.SettingsStore
 import io.github.pete_builds.vcrx.mobile.data.TokenStore
+import io.github.pete_builds.vcrx.mobile.music.PodcastSubscribing
 import io.github.pete_builds.vcrx.mobile.net.ApiException
 import io.github.pete_builds.vcrx.mobile.net.ApiJson
 import io.github.pete_builds.vcrx.mobile.net.AuthInterceptor
@@ -17,6 +18,7 @@ import io.github.pete_builds.vcrx.mobile.net.Capabilities
 import io.github.pete_builds.vcrx.mobile.net.Library
 import io.github.pete_builds.vcrx.mobile.net.ServerApi
 import io.github.pete_builds.vcrx.mobile.net.User
+import io.github.pete_builds.vcrx.mobile.net.podcastSubscribe
 import io.github.pete_builds.vcrx.mobile.offline.DownloadEligibility
 import io.github.pete_builds.vcrx.mobile.offline.Downloads
 import io.github.pete_builds.vcrx.mobile.offline.OfflineAudioStore
@@ -62,10 +64,14 @@ class AppGraph(private val context: Context) {
     /** Emits when a request gets a 401; the UI returns to sign in. */
     val signedOut: SharedFlow<Unit> = signedOutEvents.asSharedFlow()
 
-    val api = ServerApi(httpClient, { settings.serverUrl }, ApiJson, tokens::token) {
+    val api: ServerApi = ServerApi(httpClient, { settings.serverUrl }, ApiJson, tokens::token) {
         tokens.clear()
+        podcastSubscribing.reset()
         signedOutEvents.tryEmit(Unit)
     }
+
+    /** Podcast subscriptions started on the Podcasts screen, kept for this session; see [PodcastSubscribing]. */
+    val podcastSubscribing: PodcastSubscribing = PodcastSubscribing(appScope) { feedUrl -> api.podcastSubscribe(feedUrl).id }
 
     val events = PlaybackEventSender(context, api, ApiJson, appScope)
 
@@ -129,6 +135,8 @@ class AppGraph(private val context: Context) {
     }
 
     fun setSignedIn(user: User) {
+        // A new session, maybe another person or server: nothing from the last one carries over.
+        podcastSubscribing.reset()
         meState.value = user
         prefs.saveMe(user)
         onlineState.value = true
@@ -136,6 +144,7 @@ class AppGraph(private val context: Context) {
     }
 
     fun forgetSession() {
+        podcastSubscribing.reset()
         meState.value = null
         prefs.saveMe(null)
     }
