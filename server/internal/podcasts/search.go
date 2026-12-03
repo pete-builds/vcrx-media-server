@@ -66,16 +66,18 @@ func (s *Service) SearchDirectory(ctx context.Context, v Viewer, term string) ([
 	out := []SearchResult{}
 	seen := map[string]bool{}
 	for _, r := range body.Results {
-		// Each feed once: the directory can list one feed twice.
+		// Each feed once: the directory can list one feed twice. A record this
+		// viewer may not see does not count as the feed's one listing, so a
+		// clean listing after an explicit one still reaches a kids profile.
 		feed := feedKey(httpURL(r.FeedURL))
 		if feed == "" || seen[feed] {
 			continue
 		}
-		seen[feed] = true
 		ex := strings.EqualFold(r.CollectionExplicitness, "explicit")
 		if ex && v.NoExplicit {
 			continue
 		}
+		seen[feed] = true
 		out = append(out, SearchResult{Title: clip(clean(r.CollectionName), maxTitle), Author: clip(clean(r.ArtistName), maxTitle),
 			FeedURL: feed, Genre: clip(clean(r.PrimaryGenreName), 100), Explicit: ex})
 	}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -90,7 +91,7 @@ type ChartShow struct {
 
 // chartEntry is what is kept of a genre's chart: the last good chart, or
 // while there has never been one, why the last fetch failed. It is fresh
-// until at+ttl; then the next request fetches again.
+// until at+ttl; then the next request starts a fetch.
 type chartEntry struct {
 	shows []ChartShow
 	good  bool
@@ -149,14 +150,17 @@ func (s *Service) Chart(ctx context.Context, v Viewer, genre int) ([]ChartShow, 
 }
 
 // chart is genre's resolved chart for everyone, from the cache while it is
-// fresh. Otherwise one fetch runs for each genre at a time and every caller
-// waits for it; the fetch does not belong to any of them, so a caller who
-// leaves does not end it for the rest. A failed fetch keeps the last good
-// chart, served for chartRetry before Apple is asked again; with no good
-// chart yet, the failure is kept for chartRetry.
+// fresh. Once it is not, one fetch runs for each genre at a time; it does not
+// belong to any caller, so a caller who leaves does not end it for the rest.
+// While a good chart is kept, callers get it at once and the fetch runs in
+// the background: nobody waits on Apple for a chart already in hand. With no
+// good chart yet, every caller waits for the fetch. A failed fetch keeps the
+// last good chart, served for chartRetry before Apple is asked again; with no
+// good chart yet, the failure is kept for chartRetry.
 func (s *Service) chart(ctx context.Context, genre int) ([]ChartShow, error) {
 	s.chartMu.Lock()
-	if e, ok := s.charts[genre]; ok && s.now().Sub(e.at) < e.ttl {
+	e, kept := s.charts[genre]
+	if kept && s.now().Sub(e.at) < e.ttl {
 		s.chartMu.Unlock()
 		return e.shows, e.err
 	}
@@ -170,6 +174,9 @@ func (s *Service) chart(ctx context.Context, genre int) ([]ChartShow, error) {
 		go s.refreshChart(context.WithoutCancel(ctx), genre, call)
 	}
 	s.chartMu.Unlock()
+	if kept && e.good {
+		return e.shows, nil
+	}
 	select {
 	case <-call.done:
 		return call.shows, call.err
@@ -179,9 +186,26 @@ func (s *Service) chart(ctx context.Context, genre int) ([]ChartShow, error) {
 }
 
 // refreshChart runs one fetch of genre's chart, keeps what it learned, and
-// hands the answer to everyone waiting on call.
+// hands the answer to everyone waiting on call. It runs on its own goroutine,
+// where a panic is not caught by the HTTP server's recovery and would end the
+// process: a panic in the fetch is logged and becomes this fetch's error, and
+// the call is always finished, so no waiter is left hanging.
 func (s *Service) refreshChart(ctx context.Context, genre int, call *chartCall) {
-	shows, err := s.fetchChart(ctx, genre)
+	var shows []ChartShow
+	err := errors.New("chart: the fetch did not finish")
+	defer func() {
+		if p := recover(); p != nil {
+			s.log().Error("podcasts: chart fetch panicked", "genre", genre, "panic", p, "stack", string(debug.Stack()))
+			shows, err = nil, fmt.Errorf("chart: internal error: %v", p)
+		}
+		s.keepChart(genre, call, shows, err)
+	}()
+	shows, err = s.fetchChart(ctx, genre)
+}
+
+// keepChart stores what a fetch of genre's chart learned, ends call, and
+// wakes everyone waiting on it.
+func (s *Service) keepChart(genre int, call *chartCall, shows []ChartShow, err error) {
 	s.chartMu.Lock()
 	defer s.chartMu.Unlock()
 	if s.charts == nil {

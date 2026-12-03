@@ -372,3 +372,27 @@ func TestSearchDirectoryListsEachFeedOnce(t *testing.T) {
 		t.Fatalf("results %+v %v", res, err)
 	}
 }
+
+// When the directory lists one feed twice, first marked explicit and then
+// not, a kids profile still gets the clean listing: the hidden one does not
+// use up the feed's one place.
+func TestSearchDirectoryKeepsACleanRepeatForAKidsProfile(t *testing.T) {
+	t.Parallel()
+	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"results":[
+			{"collectionName":"Tide Tables (explicit)","feedUrl":"https://feeds.example.com/tide.xml","collectionExplicitness":"explicit"},
+			{"collectionName":"Tide Tables","feedUrl":"https://feeds.example.com/tide.xml","collectionExplicitness":"notExplicit"}]}`)
+	}))
+	defer itunes.Close()
+	s := NewService(&Store{}, Guard{AllowHosts: []string{strings.TrimPrefix(itunes.URL, "http://")}}, "")
+	s.Search, s.SearchURL = true, itunes.URL+"/search"
+	res, err := s.SearchDirectory(context.Background(), Viewer{NoExplicit: true}, "tide")
+	if err != nil || len(res) != 1 || res[0].Title != "Tide Tables" || res[0].Explicit {
+		t.Fatalf("kids results %+v %v", res, err)
+	}
+	// A grown-up still sees the feed once, the first listing.
+	res, err = s.SearchDirectory(context.Background(), Viewer{}, "tide")
+	if err != nil || len(res) != 1 || res[0].Title != "Tide Tables (explicit)" {
+		t.Fatalf("results %+v %v", res, err)
+	}
+}

@@ -52,7 +52,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -69,12 +68,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.pete_builds.vcrx.mobile.AppGraph
 import io.github.pete_builds.vcrx.mobile.R
 import io.github.pete_builds.vcrx.mobile.graph
 import io.github.pete_builds.vcrx.mobile.music.Opml
 import io.github.pete_builds.vcrx.mobile.music.PodcastCharts
 import io.github.pete_builds.vcrx.mobile.music.PodcastPlayback
+import io.github.pete_builds.vcrx.mobile.music.PodcastSubscribing
 import io.github.pete_builds.vcrx.mobile.net.ApiException
 import io.github.pete_builds.vcrx.mobile.net.PodcastCategories
 import io.github.pete_builds.vcrx.mobile.net.PodcastCategory
@@ -108,35 +107,12 @@ import kotlinx.coroutines.withContext
 private fun formatDate(ms: Long?): String? = ms?.let { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(it)) }
 
 /**
- * Subscriptions started from the Podcasts screen's rows and search results, by feed URL.
- * Held at screen level and run on the app's scope, so a card scrolled off screen (or the
- * screen left) never cancels one half way: the server finishes it either way, and the
- * screen must hear the answer to show Subscribed rather than offer Subscribe again.
+ * What the Podcasts screen's cards and search results need to offer Subscribe: the
+ * session's subscriptions ([PodcastSubscribing], held by AppGraph, so a rotation or a
+ * trip away and back keeps what was started) and a way to start one.
  */
 @Stable
-private class ScreenSubscriptions(private val graph: AppGraph) {
-    /** Subscribed here, with the person's show id. */
-    val done = mutableStateMapOf<String, Long>()
-    val pending = mutableStateMapOf<String, Boolean>()
-    /** Why a subscription failed, ready to show. */
-    val errors = mutableStateMapOf<String, String>()
-
-    fun subscribe(feedUrl: String, title: String) {
-        if (!PodcastCharts.canStartSubscribe(feedUrl, pending.keys, done.keys)) return
-        pending[feedUrl] = true
-        errors.remove(feedUrl)
-        graph.appScope.launch {
-            try {
-                done[feedUrl] = graph.api.podcastSubscribe(feedUrl).id
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                errors[feedUrl] = "$title: ${e.message ?: "could not subscribe."}"
-            } finally {
-                pending.remove(feedUrl)
-            }
-        }
-    }
-}
+private class Subscribing(val state: PodcastSubscribing.State, val start: (feedUrl: String, title: String) -> Unit)
 
 /**
  * Podcasts: a search box on top when the server searches the podcast directory,
@@ -154,7 +130,8 @@ fun PodcastsScreen(onShow: (Long) -> Unit, onAdd: () -> Unit, remote: MusicRemot
     var query by rememberSaveable { mutableStateOf("") }
     // What was searched: a search goes to Apple through the server, so only on the keyboard's search key.
     var searched by rememberSaveable { mutableStateOf("") }
-    val subs = remember(graph) { ScreenSubscriptions(graph) }
+    val subscribing by graph.podcastSubscribing.state.collectAsState()
+    val subs = remember(subscribing) { Subscribing(subscribing) { feedUrl, title -> graph.podcastSubscribing.start(feedUrl, title) } }
     // The screen's one copy of the person's categories, for the first-open picker and the Popular tab.
     var categories by remember { mutableStateOf(PodcastCharts.CategoryState()) }
     var picking by remember { mutableStateOf(false) }
@@ -230,7 +207,7 @@ fun PodcastsScreen(onShow: (Long) -> Unit, onAdd: () -> Unit, remote: MusicRemot
                     items(episodes, key = { it.id }) { e -> EpisodeRow(e, remote, onPlaying, withShow = true, onChanged = { reload++ }) }
                 }
             }
-            1 -> Loadable("shows$reload:${subs.done.size}", { graph.api.podcasts() }) { shows ->
+            1 -> Loadable("shows$reload:${subs.state.done.size}", { graph.api.podcasts() }) { shows ->
                 if (shows.isEmpty()) return@Loadable Message("No podcasts yet. Tap + to add one by its feed's address.")
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(150.dp),
@@ -279,7 +256,7 @@ fun PodcastsScreen(onShow: (Long) -> Unit, onAdd: () -> Unit, remote: MusicRemot
 @Composable
 private fun PopularTab(
     categories: PodcastCharts.CategoryState,
-    subs: ScreenSubscriptions,
+    subs: Subscribing,
     onShow: (Long) -> Unit,
     onChoose: () -> Unit,
     onRetry: () -> Unit,
@@ -318,7 +295,7 @@ private fun PopularTab(
 
 /** One category's Popular row. It loads on its own, so one slow chart does not hold up the others. */
 @Composable
-private fun ChartRow(category: PodcastCategory, subs: ScreenSubscriptions, onShow: (Long) -> Unit) {
+private fun ChartRow(category: PodcastCategory, subs: Subscribing, onShow: (Long) -> Unit) {
     val graph = LocalContext.current.graph
     var attempt by remember { mutableIntStateOf(0) }
     val state by produceState<Load<List<PodcastChartShow>>>(Load.Loading, category.id, attempt) {
@@ -352,9 +329,9 @@ private fun ChartRow(category: PodcastCategory, subs: ScreenSubscriptions, onSho
 
 /** A chart show: its letter tile, title and author, and Subscribe, which turns into Subscribed and opens the show. */
 @Composable
-private fun ChartCard(show: PodcastChartShow, subs: ScreenSubscriptions, onShow: (Long) -> Unit) {
-    val id = PodcastCharts.subscribedId(show, subs.done)
-    val busy = subs.pending.containsKey(show.feedUrl)
+private fun ChartCard(show: PodcastChartShow, subs: Subscribing, onShow: (Long) -> Unit) {
+    val id = PodcastCharts.subscribedId(show, subs.state.done)
+    val busy = show.feedUrl in subs.state.pending
     Column(Modifier.width(140.dp).clickable(enabled = id != null) { id?.let(onShow) }) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)).background(Brand.SurfaceHigh), contentAlignment = Alignment.Center) {
             Text(PodcastCharts.initial(show.title), style = MaterialTheme.typography.headlineLarge, color = Brand.Muted)
@@ -368,9 +345,9 @@ private fun ChartCard(show: PodcastChartShow, subs: ScreenSubscriptions, onShow:
                 Text("Subscribed", color = Brand.Green, style = MaterialTheme.typography.labelLarge)
             }
         } else {
-            BrandButton(if (busy) "Adding" else "Subscribe", enabled = !busy, onClick = { subs.subscribe(show.feedUrl, show.title) }, modifier = Modifier.padding(top = 6.dp))
+            BrandButton(if (busy) "Adding" else "Subscribe", enabled = !busy, onClick = { subs.start(show.feedUrl, show.title) }, modifier = Modifier.padding(top = 6.dp))
         }
-        subs.errors[show.feedUrl]?.let { Text(it, color = Brand.Error, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis) }
+        subs.state.errors[show.feedUrl]?.let { Text(it, color = Brand.Error, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis) }
     }
 }
 
@@ -428,9 +405,9 @@ private fun CategoryPicker(categories: PodcastCategories, onSaved: (PodcastCateg
 
 /** A show the directory search found: its name, author, genre and Subscribe, then Subscribed, which opens it. */
 @Composable
-private fun SearchResultRow(r: PodcastSearchResult, subs: ScreenSubscriptions, onShow: (Long) -> Unit) {
-    val id = subs.done[r.feedUrl]
-    val busy = subs.pending.containsKey(r.feedUrl)
+private fun SearchResultRow(r: PodcastSearchResult, subs: Subscribing, onShow: (Long) -> Unit) {
+    val id = subs.state.done[r.feedUrl]
+    val busy = r.feedUrl in subs.state.pending
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
@@ -440,10 +417,10 @@ private fun SearchResultRow(r: PodcastSearchResult, subs: ScreenSubscriptions, o
             if (id != null) {
                 QuietButton("Subscribed", onClick = { onShow(id) })
             } else {
-                QuietButton(if (busy) "Adding" else "Subscribe", enabled = !busy, onClick = { subs.subscribe(r.feedUrl, r.title) })
+                QuietButton(if (busy) "Adding" else "Subscribe", enabled = !busy, onClick = { subs.start(r.feedUrl, r.title) })
             }
         }
-        subs.errors[r.feedUrl]?.let { Text(it, color = Brand.Error, style = MaterialTheme.typography.bodySmall) }
+        subs.state.errors[r.feedUrl]?.let { Text(it, color = Brand.Error, style = MaterialTheme.typography.bodySmall) }
     }
 }
 

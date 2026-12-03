@@ -32,10 +32,54 @@ type appleCharts struct {
 }
 
 // holdComedy makes Comedy's chart requests wait until release is called.
-func (a *appleCharts) holdComedy() (release func()) {
+// release may be called any number of times, and runs when the test ends in
+// any case, before the server closes, so a test that fails while a request is
+// held fails rather than hangs in httptest.Server.Close.
+func (a *appleCharts) holdComedy(t *testing.T) (release func()) {
 	ch := make(chan struct{})
 	a.hold.Store(&ch)
-	return func() { close(ch) }
+	var once sync.Once
+	release = func() { once.Do(func() { close(ch) }) }
+	t.Cleanup(release)
+	return release
+}
+
+// within is the next value from ch, failing the test if none comes within
+// five seconds: a regression that leaves something waiting fails, not hangs.
+func within[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("waited 5s for %s", what)
+	}
+	var zero T
+	return zero
+}
+
+// waitRefresh waits for genre's fetch in flight, if one is, to finish, so the
+// test may move its clock without racing the fetch reading it.
+func waitRefresh(t *testing.T, s *Service, genre int) {
+	t.Helper()
+	s.chartMu.Lock()
+	call := s.chartCalls[genre]
+	s.chartMu.Unlock()
+	if call != nil {
+		within(t, call.done, "the chart fetch in flight")
+	}
+}
+
+// chartOf is genre's row for v, as "titles|err", asked on another goroutine
+// so a call that waits when it should not fails the test.
+func chartOf(t *testing.T, s *Service, v Viewer, genre int) string {
+	t.Helper()
+	got := make(chan string, 1)
+	go func() {
+		shows, err := s.Chart(context.Background(), v, genre)
+		got <- fmt.Sprintf("%s|%v", titles(shows), err)
+	}()
+	return within(t, got, fmt.Sprintf("genre %d's chart", genre))
 }
 
 func newAppleCharts(t *testing.T) *appleCharts {
@@ -145,8 +189,12 @@ func TestChartResolvesInOrderAndIsKept(t *testing.T) {
 		t.Fatalf("a kept chart asked Apple again: %d charts, %d lookups, %v", a.charts.Load(), a.lookups.Load(), err)
 	}
 	clock = clock.Add(2 * time.Second)
-	if _, err := s.Chart(ctx, Viewer{UserID: 1}, 1303); err != nil || a.charts.Load() != 2 {
-		t.Fatalf("an old chart was not read again: %d, %v", a.charts.Load(), err)
+	if _, err := s.Chart(ctx, Viewer{UserID: 1}, 1303); err != nil {
+		t.Fatal(err)
+	}
+	waitRefresh(t, s, 1303)
+	if a.charts.Load() != 2 {
+		t.Fatalf("an old chart was not read again: %d", a.charts.Load())
 	}
 	// Each genre is its own chart.
 	if _, err := s.Chart(ctx, Viewer{UserID: 1}, 1489); err != nil || a.charts.Load() != 3 {
@@ -355,7 +403,7 @@ func TestCategoriesAreEachPersonsOwn(t *testing.T) {
 func TestChartFetchesOnceForManyCallers(t *testing.T) {
 	t.Parallel()
 	a := newAppleCharts(t)
-	release := a.holdComedy()
+	release := a.holdComedy(t)
 	clock := time.Unix(1_800_000_000, 0)
 	s := chartService(t, a, &clock)
 	var wg sync.WaitGroup
@@ -368,14 +416,27 @@ func TestChartFetchesOnceForManyCallers(t *testing.T) {
 			}
 		}()
 	}
-	<-a.held
+	callersDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(callersDone)
+	}()
+	// Should the test fail early, let the callers finish before it ends.
+	t.Cleanup(func() {
+		release()
+		select {
+		case <-callersDone:
+		case <-time.After(5 * time.Second):
+		}
+	})
+	within(t, a.held, "Comedy's fetch to reach Apple")
 	// News answers while Comedy's fetch waits.
-	if shows, err := s.Chart(context.Background(), Viewer{UserID: 1}, 1489); err != nil || len(shows) != 3 {
-		t.Fatalf("another genre waited: %q %v", titles(shows), err)
+	if got := chartOf(t, s, Viewer{UserID: 1}, 1489); got != "Harbor Laughs, Late Static, Lone Show|<nil>" {
+		t.Fatalf("another genre: %q", got)
 	}
 	time.Sleep(100 * time.Millisecond) // the rest are waiting on the fetch in flight
 	release()
-	wg.Wait()
+	within(t, callersDone, "the 20 Comedy callers")
 	if a.charts.Load() != 2 || a.lookups.Load() != 2 {
 		t.Fatalf("20 callers for Comedy and one for News made %d chart and %d lookup requests, want 2 and 2", a.charts.Load(), a.lookups.Load())
 	}
@@ -386,7 +447,7 @@ func TestChartFetchesOnceForManyCallers(t *testing.T) {
 func TestChartCallerWhoLeavesDoesNotEndTheFetch(t *testing.T) {
 	t.Parallel()
 	a := newAppleCharts(t)
-	release := a.holdComedy()
+	release := a.holdComedy(t)
 	clock := time.Unix(1_800_000_000, 0)
 	s := chartService(t, a, &clock)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -395,7 +456,7 @@ func TestChartCallerWhoLeavesDoesNotEndTheFetch(t *testing.T) {
 		_, err := s.Chart(ctx, Viewer{UserID: 1}, 1303)
 		left <- err
 	}()
-	<-a.held // the leaver started the fetch
+	within(t, a.held, "the leaver's fetch to reach Apple")
 	stayed := make(chan string, 1)
 	go func() {
 		shows, err := s.Chart(context.Background(), Viewer{UserID: 2}, 1303)
@@ -403,11 +464,11 @@ func TestChartCallerWhoLeavesDoesNotEndTheFetch(t *testing.T) {
 	}()
 	time.Sleep(50 * time.Millisecond)
 	cancel()
-	if err := <-left; !errors.Is(err, context.Canceled) {
+	if err := within(t, left, "the leaver"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the leaver got %v", err)
 	}
 	release()
-	if got := <-stayed; got != "Harbor Laughs, Late Static, Lone Show <nil>" {
+	if got := within(t, stayed, "the one who stayed"); got != "Harbor Laughs, Late Static, Lone Show <nil>" {
 		t.Fatalf("the one who stayed got %q", got)
 	}
 	if shows, err := s.Chart(context.Background(), Viewer{UserID: 3}, 1303); err != nil || len(shows) != 3 || a.charts.Load() != 1 {
@@ -434,6 +495,7 @@ func TestChartServesTheLastGoodOneWhenAppleFails(t *testing.T) {
 		if err != nil || titles(shows) != "Harbor Laughs, Late Static, Lone Show" {
 			t.Fatalf("step %d: %q %v", i, titles(shows), err)
 		}
+		waitRefresh(t, s, 1303)
 	}
 	// Two failed asks: when it went stale, and a minute later; none between.
 	if req := a.requests(); len(req) != 4 {
@@ -444,8 +506,92 @@ func TestChartServesTheLastGoodOneWhenAppleFails(t *testing.T) {
 	}
 	a.fail.Store(false)
 	clock = clock.Add(chartRetry)
-	if _, err := s.Chart(ctx, Viewer{UserID: 1}, 1303); err != nil || a.charts.Load() != 2 {
-		t.Fatalf("Apple back: %v, %d good chart answers", err, a.charts.Load())
+	if _, err := s.Chart(ctx, Viewer{UserID: 1}, 1303); err != nil {
+		t.Fatal(err)
+	}
+	waitRefresh(t, s, 1303)
+	if a.charts.Load() != 2 {
+		t.Fatalf("Apple back: %d good chart answers", a.charts.Load())
+	}
+}
+
+// Once the four hours are up, the kept chart is served at once while Apple is
+// asked again in the background: nobody waits on a slow Apple for a chart the
+// server already has. Callers meanwhile share that one fetch, and once it
+// answers they get the new chart.
+func TestChartServesTheKeptChartWhileItRefreshes(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	if got := chartOf(t, s, Viewer{UserID: 1}, 1303); got != "Harbor Laughs, Late Static, Lone Show|<nil>" {
+		t.Fatalf("first: %q", got)
+	}
+	release := a.holdComedy(t)
+	a.single.Store(true) // Apple's chart has changed
+	clock = clock.Add(chartTTL)
+	for i := range 5 {
+		if got := chartOf(t, s, Viewer{UserID: 1}, 1303); got != "Harbor Laughs, Late Static, Lone Show|<nil>" {
+			t.Fatalf("call %d while Apple is slow: %q", i, got)
+		}
+	}
+	if got := chartOf(t, s, Viewer{UserID: 2, NoExplicit: true}, 1303); got != "Harbor Laughs, Lone Show|<nil>" {
+		t.Fatalf("kids row while Apple is slow: %q", got)
+	}
+	within(t, a.held, "the background fetch to reach Apple")
+	if req := a.requests(); len(req) != 3 {
+		t.Fatalf("callers did not share one fetch: %q", req)
+	}
+	release()
+	waitRefresh(t, s, 1303)
+	if got := chartOf(t, s, Viewer{UserID: 1}, 1303); got != "Lone Show|<nil>" || a.charts.Load() != 2 {
+		t.Fatalf("after the fetch: %q, %d chart answers", got, a.charts.Load())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A chart fetch runs on its own goroutine, out of reach of the HTTP server's
+// recovery. A panic there becomes that fetch's error, kept for a minute like
+// any failure, with nobody left waiting; a kept good chart is still served.
+func TestChartFetchPanicIsAFailedFetch(t *testing.T) {
+	t.Parallel()
+	a := newAppleCharts(t)
+	clock := time.Unix(1_800_000_000, 0)
+	s := chartService(t, a, &clock)
+	if got := chartOf(t, s, Viewer{UserID: 1}, 1489); got != "Harbor Laughs, Late Static, Lone Show|<nil>" {
+		t.Fatalf("first: %q", got)
+	}
+	var panics atomic.Int32
+	s.Client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		panics.Add(1)
+		panic("boom")
+	})}
+	// No chart yet: the caller gets the panic as an error.
+	if got := chartOf(t, s, Viewer{UserID: 1}, 1303); !strings.HasSuffix(got, "|chart: internal error: boom") {
+		t.Fatalf("no chart yet: %q", got)
+	}
+	s.chartMu.Lock()
+	_, inFlight := s.chartCalls[1303]
+	s.chartMu.Unlock()
+	if inFlight {
+		t.Fatal("the panicked fetch is still in flight")
+	}
+	if got := chartOf(t, s, Viewer{UserID: 1}, 1303); !strings.Contains(got, "internal error") || panics.Load() != 1 {
+		t.Fatalf("the failure was not kept for a minute: %q, %d fetches", got, panics.Load())
+	}
+	// A kept good chart is served at once, and still after its refresh panics.
+	clock = clock.Add(chartTTL)
+	for i := range 2 {
+		if got := chartOf(t, s, Viewer{UserID: 1}, 1489); got != "Harbor Laughs, Late Static, Lone Show|<nil>" {
+			t.Fatalf("call %d: %q", i, got)
+		}
+		waitRefresh(t, s, 1489)
+	}
+	if panics.Load() != 2 {
+		t.Fatalf("%d fetches panicked, want 2", panics.Load())
 	}
 }
 

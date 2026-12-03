@@ -3194,9 +3194,10 @@ paths:
       summary: >-
         A category's Popular row: Apple's top podcasts chart for that genre, in chart order, at most 20 shows. The server
         asks Apple for the chart (sending the genre id) and then for the shows' feed URLs (sending their Apple ids), one
-        fetch per genre at a time however many ask, and keeps the answer for everyone for 4 hours. When Apple fails, the
-        last good chart is served and Apple is asked again after a minute; with no good chart yet, 502 chart_failed for
-        that minute. Clients never contact Apple, and shows carry no artwork. A profile under a content rating ceiling below R does not see shows Apple marks explicit. subscribed
+        fetch per genre at a time however many ask, and keeps the answer for everyone for 4 hours. After that the kept
+        chart is still served at once while the server asks Apple again in the background. When Apple fails, the last
+        good chart is served and Apple is asked again after a minute; with no good chart yet, 502 chart_failed for that
+        minute. Clients never contact Apple, and shows carry no artwork. A profile under a content rating ceiling below R does not see shows Apple marks explicit. subscribed
         and podcast_id are the caller's own subscription to the show, matched by feed URL. 404 for an id GET
         /api/v1/podcasts/categories does not list, 502 chart_failed when Apple does not answer. Only when
         podcasts.search is on; off, 404 search_off.
