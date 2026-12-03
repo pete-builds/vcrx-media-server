@@ -19,6 +19,14 @@ func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
 // ErrSearchOff is a search while podcasts.search is off.
 var ErrSearchOff = errors.New("podcast search is off")
 
+// StoreError is a search that reached Apple but failed in this server's own
+// database while marking the viewer's subscriptions: a server fault, not the
+// directory's.
+type StoreError struct{ Err error }
+
+func (e *StoreError) Error() string { return "podcast search: " + e.Err.Error() }
+func (e *StoreError) Unwrap() error { return e.Err }
+
 // SearchResult is a show found in Apple's directory. No artwork: a client
 // would have to load it from Apple. PodcastID is the viewer's own
 // subscription to it, when they have one, as on a Popular row.
@@ -88,7 +96,7 @@ func (s *Service) SearchDirectory(ctx context.Context, v Viewer, term string) ([
 	// Marked the way a Popular row is: by the feed URL as Subscribe stores it.
 	subs, err := s.Store.SubscribedFeeds(ctx, v)
 	if err != nil {
-		return nil, err
+		return nil, &StoreError{err}
 	}
 	out := []SearchResult{}
 	for _, r := range all {

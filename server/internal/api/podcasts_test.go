@@ -585,3 +585,27 @@ func TestPodcastSearchMarksSubscriptions(t *testing.T) {
 		}
 	}
 }
+
+// A search Apple answered but this server's database failed to mark is the
+// server's fault: 500 internal, never "the directory did not answer". Apple
+// failing is still 502.
+func TestPodcastSearchStoreFailureIsInternal(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	h := withPodcasts(t, f)
+	if _, err := f.db.Exec(`ALTER TABLE podcast_subscriptions RENAME TO podcast_subscriptions_gone`); err != nil {
+		t.Fatal(err)
+	}
+	r := f.do("GET", "/api/v1/podcasts/search?q=walk", f.friendTok, nil)
+	if r.code != 500 || !strings.Contains(string(r.body), `"internal"`) {
+		t.Fatalf("store failure: %d %s", r.code, r.body)
+	}
+	if _, err := f.db.Exec(`ALTER TABLE podcast_subscriptions_gone RENAME TO podcast_subscriptions`); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.Close() // Apple is gone
+	r = f.do("GET", "/api/v1/podcasts/search?q=walk", f.friendTok, nil)
+	if r.code != 502 || !strings.Contains(string(r.body), `"search_failed"`) {
+		t.Fatalf("Apple failure: %d %s", r.code, r.body)
+	}
+}

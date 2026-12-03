@@ -35,7 +35,7 @@ object PodcastCharts {
      * it says they subscribe ([PodcastSubscribing.State.subscribedId] adds what was
      * subscribed on the phone since that answer).
      */
-    fun serverId(subscribed: Boolean, podcastId: Long?): Long? = podcastId?.takeIf { subscribed && it > 0 }
+    fun serverId(subscribed: Boolean?, podcastId: Long?): Long? = podcastId?.takeIf { subscribed == true && it > 0 }
 
     /** The line under a show's title: its author, and Explicit when Apple marks it. */
     fun note(show: PodcastChartShow): String = listOfNotNull(show.author.takeIf { it.isNotBlank() }, "Explicit".takeIf { show.explicit }).joinToString(" · ")

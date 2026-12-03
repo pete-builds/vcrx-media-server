@@ -88,8 +88,8 @@ data class PodcastEpisodesResponse(val episodes: List<PodcastEpisode> = emptyLis
 
 /**
  * A show the directory found; subscribing sends its [feedUrl]. [podcastId] is the person's
- * own show when [subscribed] (an older server sends neither). No artwork, so nothing loads
- * from the directory.
+ * own show when [subscribed]. An older server sends neither: [subscribed] is then null, the
+ * server cannot say. No artwork, so nothing loads from the directory.
  */
 @Serializable
 data class PodcastSearchResult(
@@ -98,7 +98,7 @@ data class PodcastSearchResult(
     @SerialName("feed_url") val feedUrl: String,
     val genre: String = "",
     val explicit: Boolean = false,
-    val subscribed: Boolean = false,
+    val subscribed: Boolean? = null,
     @SerialName("podcast_id") val podcastId: Long? = null,
 )
 

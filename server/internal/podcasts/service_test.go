@@ -537,3 +537,45 @@ func TestSearchMarksTheViewersSubscriptions(t *testing.T) {
 		}
 	}
 }
+
+// Continue listening reads the viewer's own places first, by the state
+// table's (user_id, episode_id) key, instead of walking every episode of
+// every show they subscribe to: the row stays cheap however big the feeds.
+func TestContinueQueryStartsFromThePersonsOwnPlaces(t *testing.T) {
+	t.Parallel()
+	db := openDB(t)
+	for _, v := range []Viewer{{UserID: 1}, {UserID: 1, NoExplicit: true}} {
+		plan := queryPlan(t, db, continueQuery(v), v.UserID, ContinueRow)
+		if len(plan) == 0 || plan[0] != "SEARCH st USING INDEX sqlite_autoindex_podcast_episode_state_1 (user_id=?)" {
+			t.Fatalf("%+v: the plan does not start from the viewer's own places: %q", v, plan)
+		}
+		for _, step := range plan {
+			if strings.HasPrefix(step, "SCAN") {
+				t.Fatalf("%+v: the plan scans a table: %q", v, plan)
+			}
+		}
+	}
+}
+
+// queryPlan is SQLite's EXPLAIN QUERY PLAN for q, one step per line.
+func queryPlan(t *testing.T, db *sql.DB, q string, args ...any) []string {
+	t.Helper()
+	rows, err := db.Query(`EXPLAIN QUERY PLAN `+q, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}

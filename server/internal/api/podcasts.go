@@ -178,6 +178,11 @@ func (s *Server) podcastSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.Podcasts.Service.SearchDirectory(r.Context(), podcastViewer(r), q)
+	var storeErr *podcasts.StoreError
+	if errors.As(err, &storeErr) {
+		s.internal(w, r, err)
+		return
+	}
 	if err != nil {
 		s.Log.Warn("podcasts: search failed", "err", err)
 		writeError(w, http.StatusBadGateway, "search_failed", "The podcast directory did not answer. Try again later.")

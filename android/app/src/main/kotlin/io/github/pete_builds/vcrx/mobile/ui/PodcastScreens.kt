@@ -332,14 +332,18 @@ private fun ContinueCard(e: PodcastEpisode, remote: MusicRemote?, onPlaying: () 
 
 /**
  * Search results from the podcast directory, each marked by the server when the person
- * subscribes to it, reloaded when a subscribe or unsubscribe finishes.
+ * subscribes to it. A search runs only on the search key (or Try again), never because
+ * a subscribe finished: each one sends the person's words to Apple, and a reload would
+ * reorder the list under their finger. Subscribes and unsubscribes since the search
+ * show through the tracker's marks.
  */
 @Composable
 private fun SearchResults(searched: String, subs: Subscribing, onShow: (Long) -> Unit) {
     val graph = LocalContext.current.graph
+    // The revision the search was asked at, read when it starts.
     val rev = subs.state.revision
     var attempt by remember(searched) { mutableIntStateOf(0) }
-    val results = keptLoad(searched, rev to attempt) { Loaded(rev, PodcastCharts.eachFeedOnce(graph.api.podcastSearch(searched)) { it.feedUrl }) }
+    val results = keptLoad(searched, attempt) { Loaded(rev, PodcastCharts.eachFeedOnce(graph.api.podcastSearch(searched)) { it.feedUrl }) }
     when (results) {
         Load.Loading -> Centered { CircularProgressIndicator(color = Brand.Green) }
         is Load.Failed -> Centered {
@@ -515,7 +519,8 @@ private fun CategoryPicker(categories: PodcastCategories, onSaved: (PodcastCateg
  */
 @Composable
 private fun SearchResultRow(r: PodcastSearchResult, loadedAt: Int, subs: Subscribing, onShow: (Long) -> Unit) {
-    val id = subs.state.subscribedId(r.feedUrl, PodcastCharts.serverId(r.subscribed, r.podcastId), loadedAt)
+    // An older server sends no subscribed flag: it cannot say, so a show subscribed here stays Subscribed.
+    val id = subs.state.subscribedId(r.feedUrl, PodcastCharts.serverId(r.subscribed, r.podcastId), loadedAt, serverKnows = r.subscribed != null)
     val busy = r.feedUrl in subs.state.pending
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

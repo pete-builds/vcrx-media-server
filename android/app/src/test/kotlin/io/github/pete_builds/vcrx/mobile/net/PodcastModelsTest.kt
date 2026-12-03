@@ -86,11 +86,11 @@ class PodcastModelsTest {
               {"title":"Bare","feed_url":"https://example.org/rss"}]}""",
         ).results
         assertEquals("https://example.com/feed.xml", found[0].feedUrl)
-        assertTrue(found[0].subscribed)
+        assertEquals(true, found[0].subscribed)
         assertEquals(4L, found[0].podcastId)
         assertEquals("", found[1].author)
-        // An older server sends no subscribed flag: not subscribed.
-        assertFalse(found[1].subscribed)
+        // An older server sends no subscribed flag: it cannot say, which is not "no".
+        assertNull(found[1].subscribed)
         assertNull(found[1].podcastId)
         val one = json.decodeFromString(
             PodcastEpisodeResponse.serializer(),

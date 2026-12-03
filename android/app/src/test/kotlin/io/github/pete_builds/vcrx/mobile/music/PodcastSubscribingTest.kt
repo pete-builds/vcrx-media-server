@@ -92,6 +92,10 @@ class PodcastSubscribingTest {
         assertEquals("the late answer moves the revision on, so the screens reload", 2, s.revision)
         // The reload asks the server, which says the show is not subscribed: that wins.
         assertNull(s.subscribedId("f", null, s.revision))
+        // A search result loaded before it all (searches never reload) does not say
+        // Subscribed either: the answer was overtaken by the unsubscribe, so it marks nothing.
+        assertTrue(s.justSubscribed.isEmpty())
+        assertNull(s.subscribedId("f", null, 0))
         // And a later Subscribe works as ever.
         server.answers.remove("f")
         assertTrue(subs.start("f", "Harbor Laughs"))
@@ -212,6 +216,40 @@ class PodcastSubscribingTest {
         server.answer("f", 11)
         advanceUntilIdle()
         assertEquals(11L, subs.state.value.subscribedId("f", null, 0))
+    }
+
+    /**
+     * Codex: a row loaded while subscribed (a search, or a chart whose reload failed) must
+     * not keep saying Subscribed after the show is unsubscribed here.
+     */
+    @Test
+    fun anUnsubscribeMarksOlderRowsAsNotSubscribed() = runTest {
+        val server = SlowServer()
+        val subs = owner(server)
+        // The row was loaded at revision 0 and the server said: subscribed, show 7.
+        assertEquals(7L, subs.state.value.subscribedId("f", 7, 0))
+        launch { subs.unsubscribe(7) }
+        advanceUntilIdle()
+        server.left(7)
+        advanceUntilIdle()
+        val s = subs.state.value
+        assertNull("the old row now offers Subscribe", s.subscribedId("f", 7, 0))
+        assertEquals("a row loaded since is the server's word", 7L, s.subscribedId("f", 7, s.revision))
+        // Subscribed again here: that newer mark wins on the old row.
+        server.answers.remove("f")
+        subs.start("f", "Harbor Laughs")
+        server.answer("f", 7)
+        advanceUntilIdle()
+        assertEquals(7L, subs.state.value.subscribedId("f", 7, 0))
+    }
+
+    /** An older server's search results carry no subscribed flag: a show subscribed here never flips back to Subscribe. */
+    @Test
+    fun aRowFromAServerThatCannotSayKeepsTheMark() {
+        val s = PodcastSubscribing.State(justSubscribed = mapOf("f" to PodcastSubscribing.Mark(7, 3)), revision = 3)
+        assertNull("a server that can say is believed", s.subscribedId("f", null, 5))
+        assertEquals(7L, s.subscribedId("f", null, 5, serverKnows = false))
+        assertNull("nothing subscribed here: nothing to keep", s.subscribedId("g", null, 5, serverKnows = false))
     }
 
     @Test

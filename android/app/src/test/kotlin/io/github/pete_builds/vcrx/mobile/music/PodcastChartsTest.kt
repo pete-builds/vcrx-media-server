@@ -53,6 +53,7 @@ class PodcastChartsTest {
         assertNull("subscribed without an id cannot open", PodcastCharts.serverId(true, null))
         assertNull("subscribed with a zero id cannot open", PodcastCharts.serverId(true, 0))
         assertNull("an id without subscribed is not the person's", PodcastCharts.serverId(false, 7))
+        assertNull("a server that cannot say", PodcastCharts.serverId(null, 7))
     }
 
     @Test

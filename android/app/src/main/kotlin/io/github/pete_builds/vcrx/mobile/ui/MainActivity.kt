@@ -317,7 +317,12 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
                     BookScreen(it.arguments?.getLong("id") ?: 0, remote, onPlaying = openPlaying)
                 }
                 composable("show/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
-                    ShowScreen(it.arguments?.getLong("id") ?: 0, remote, onPlaying = openPlaying, onGone = { nav.popBackStack() })
+                    val showEntry = it
+                    // An unsubscribe can answer after the person left the show (Back, mid
+                    // exit animation): pop only while this show's own entry is on top.
+                    ShowScreen(showEntry.arguments?.getLong("id") ?: 0, remote, onPlaying = openPlaying, onGone = {
+                        NavGuard.leaveIfStillOn(nav.currentBackStackEntry?.id, showEntry.id) { nav.popBackStack() }
+                    })
                 }
                 composable(Routes.LIVE_MUSIC) {
                     LmaHomeScreen(onArtist = { nav.navigate("lma/artist/${Uri.encode(it)}") }, onShow = { nav.navigate("lma/show/${Uri.encode(it)}") })

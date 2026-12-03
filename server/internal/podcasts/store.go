@@ -411,12 +411,24 @@ func (s *Store) NewEpisodes(ctx context.Context, v Viewer, limit int) ([]Episode
 // ContinueRow is the most episodes Continue listening holds.
 const ContinueRow = 20
 
+// continueQuery lists the viewer's episodes part way through. It starts from
+// their own places (podcast_episode_state, by its user_id primary key), not
+// from every episode of every show they subscribe to, and keeps an episode
+// only while they subscribe to its show and may see it. Its one argument
+// after the user id is the limit.
+func continueQuery(v Viewer) string {
+	return `SELECT ` + episodeCols + ` FROM podcast_episode_state st
+		JOIN podcast_episodes e ON e.id = st.episode_id
+		JOIN podcasts p ON p.id = e.podcast_id
+		JOIN podcast_subscriptions sub ON sub.user_id = st.user_id AND sub.podcast_id = p.id
+		WHERE st.user_id = ? AND st.played = 0 AND st.position_seconds > 0` + v.explicitCond("p.explicit") + v.explicitCond("e.explicit") + `
+		ORDER BY st.updated_at DESC, e.id DESC LIMIT ?`
+}
+
 // ContinueEpisodes are the episodes the viewer is part way through (a place
 // saved, not played) across their shows, most recently listened first.
 func (s *Store) ContinueEpisodes(ctx context.Context, v Viewer, limit int) ([]EpisodeView, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+episodeCols+s.episodeFrom(v)+`
-		AND COALESCE(st.played, 0) = 0 AND COALESCE(st.position_seconds, 0) > 0
-		ORDER BY st.updated_at DESC, e.id DESC LIMIT ?`, v.UserID, limit)
+	rows, err := s.DB.QueryContext(ctx, continueQuery(v), v.UserID, limit)
 	if err != nil {
 		return nil, err
 	}
