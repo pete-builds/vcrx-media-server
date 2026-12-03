@@ -3115,6 +3115,27 @@ paths:
                   episodes: { type: array, items: { $ref: "#/components/schemas/PodcastEpisode" } }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /api/v1/podcasts/continue:
+    get:
+      operationId: podcastContinue
+      summary: >-
+        Continue listening: the caller's episodes part way through (a place saved, not played), from the shows they
+        subscribe to, most recently listened first. A profile under a content rating ceiling below R does not see
+        anything marked explicit, as everywhere in podcasts.
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 20 }, description: 20 by default, and at most. }
+      responses:
+        "200":
+          description: The episodes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [episodes]
+                properties:
+                  episodes: { type: array, items: { $ref: "#/components/schemas/PodcastEpisode" } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/podcasts/search:
     get:
       operationId: podcastSearch
@@ -3122,6 +3143,8 @@ paths:
         Search Apple's podcast directory (the iTunes Search API) for shows to subscribe to. Only when podcasts.search
         is on in vcrx.yaml, which it is not by default: then the server sends the search words to itunes.apple.com.
         Off, 404 search_off. Results carry feed URLs and no artwork, so no client loads anything from Apple.
+        subscribed and podcast_id are the caller's own subscription to the show, matched by feed URL, as on a Popular
+        row.
       parameters:
         - { name: q, in: query, required: true, schema: { type: string, maxLength: 200 } }
       responses:
@@ -3137,13 +3160,15 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [title, feed_url]
+                      required: [title, feed_url, subscribed]
                       properties:
                         title: { type: string }
                         author: { type: string }
                         feed_url: { type: string }
                         genre: { type: string }
                         explicit: { type: boolean }
+                        subscribed: { type: boolean, description: The caller subscribes to this show. }
+                        podcast_id: { type: integer, description: "The caller's show, for /api/v1/podcasts/shows/{id}; only when subscribed." }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }

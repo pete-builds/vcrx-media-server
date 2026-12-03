@@ -45,6 +45,16 @@ object PodcastPlayback {
     fun startPositionMs(episode: PodcastEpisode): Long =
         if (episode.played || episode.positionSeconds <= 0.0) 0L else (episode.positionSeconds * 1000).toLong()
 
+    /**
+     * How far through an episode part way is, 0 to 1, for the bar on its Continue
+     * listening card: nothing when it was played, not started, or its length is unknown.
+     */
+    fun progress(episode: PodcastEpisode): Float? {
+        val total = episode.durationSeconds?.takeIf { it > 0 } ?: return null
+        if (episode.played || episode.positionSeconds <= 0.0) return null
+        return (episode.positionSeconds / total).toFloat().coerceIn(0f, 1f)
+    }
+
     /** "3:41 left", or the length when it has not been started. */
     fun remaining(episode: PodcastEpisode): String? {
         val total = episode.durationSeconds ?: return null

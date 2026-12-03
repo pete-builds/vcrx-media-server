@@ -19,6 +19,7 @@ import io.github.pete_builds.vcrx.mobile.net.Library
 import io.github.pete_builds.vcrx.mobile.net.ServerApi
 import io.github.pete_builds.vcrx.mobile.net.User
 import io.github.pete_builds.vcrx.mobile.net.podcastSubscribe
+import io.github.pete_builds.vcrx.mobile.net.podcastUnsubscribe
 import io.github.pete_builds.vcrx.mobile.offline.DownloadEligibility
 import io.github.pete_builds.vcrx.mobile.offline.Downloads
 import io.github.pete_builds.vcrx.mobile.offline.OfflineAudioStore
@@ -70,8 +71,12 @@ class AppGraph(private val context: Context) {
         signedOutEvents.tryEmit(Unit)
     }
 
-    /** Podcast subscriptions started on the Podcasts screen, kept for this session; see [PodcastSubscribing]. */
-    val podcastSubscribing: PodcastSubscribing = PodcastSubscribing(appScope) { feedUrl -> api.podcastSubscribe(feedUrl).id }
+    /** Podcast subscribes and unsubscribes, run on the app's scope and kept for this session; see [PodcastSubscribing]. */
+    val podcastSubscribing: PodcastSubscribing = PodcastSubscribing(
+        appScope,
+        askSubscribe = { feedUrl -> api.podcastSubscribe(feedUrl).id },
+        askUnsubscribe = { podcastId -> api.podcastUnsubscribe(podcastId) },
+    )
 
     val events = PlaybackEventSender(context, api, ApiJson, appScope)
 

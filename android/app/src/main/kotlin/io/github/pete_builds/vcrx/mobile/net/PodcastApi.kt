@@ -19,6 +19,16 @@ suspend fun ServerApi.podcastShow(podcastId: Long, limit: Int = 200, offset: Int
 suspend fun ServerApi.podcastEpisode(episodeId: Long): PodcastEpisode =
     get("/api/v1/podcasts/episodes/$episodeId", PodcastEpisodeResponse.serializer()).episode
 
+/**
+ * Continue listening: episodes part way through across every subscription, most recently
+ * listened first. Empty from a server older than the route, which answers 404.
+ */
+suspend fun ServerApi.podcastContinue(): List<PodcastEpisode> = try {
+    get("/api/v1/podcasts/continue", PodcastEpisodesResponse.serializer()).episodes
+} catch (e: ApiException.Http) {
+    if (e.status == 404) emptyList() else throw e
+}
+
 /** New episodes across every subscription, newest first. */
 suspend fun ServerApi.podcastNewEpisodes(limit: Int = 50): List<PodcastEpisode> =
     get("/api/v1/podcasts/new?limit=$limit", PodcastEpisodesResponse.serializer()).episodes

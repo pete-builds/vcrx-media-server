@@ -13,6 +13,8 @@ data class Podcast(
     val title: String = "",
     val author: String = "",
     val description: String = "",
+    /** The feed's address as the server stores it, the key Popular cards and search results use. */
+    @SerialName("feed_url") val feedUrl: String = "",
     val explicit: Boolean = false,
     @SerialName("has_artwork") val hasArtwork: Boolean = false,
     @SerialName("artwork_url") val artworkUrl: String? = null,
@@ -86,7 +88,11 @@ data class PodcastEpisodeResponse(val episode: PodcastEpisode)
 @Serializable
 data class PodcastEpisodesResponse(val episodes: List<PodcastEpisode> = emptyList())
 
-/** A show the directory found; subscribing sends its [feedUrl]. No artwork, so nothing loads from the directory. */
+/**
+ * A show the directory found; subscribing sends its [feedUrl]. [podcastId] is the person's
+ * own show when [subscribed]. An older server sends neither: [subscribed] is then null, the
+ * server cannot say. No artwork, so nothing loads from the directory.
+ */
 @Serializable
 data class PodcastSearchResult(
     val title: String,
@@ -94,6 +100,8 @@ data class PodcastSearchResult(
     @SerialName("feed_url") val feedUrl: String,
     val genre: String = "",
     val explicit: Boolean = false,
+    val subscribed: Boolean? = null,
+    @SerialName("podcast_id") val podcastId: Long? = null,
 )
 
 @Serializable

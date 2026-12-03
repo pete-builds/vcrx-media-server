@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,12 +46,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.pete_builds.vcrx.mobile.auto.Features
 import io.github.pete_builds.vcrx.mobile.graph
+import io.github.pete_builds.vcrx.mobile.music.AudiobookDashboard
 import io.github.pete_builds.vcrx.mobile.net.ApiException
 import io.github.pete_builds.vcrx.mobile.net.AudiobookBook
 import io.github.pete_builds.vcrx.mobile.net.AudiobookDetail
 import io.github.pete_builds.vcrx.mobile.net.audiobook
 import io.github.pete_builds.vcrx.mobile.net.audiobookCoverUrl
 import io.github.pete_builds.vcrx.mobile.net.audiobooks
+import io.github.pete_builds.vcrx.mobile.net.audiobooksBy
 import io.github.pete_builds.vcrx.mobile.net.audiobooksInProgress
 import io.github.pete_builds.vcrx.mobile.net.inProgress
 import io.github.pete_builds.vcrx.mobile.net.seriesLine
@@ -72,17 +75,97 @@ fun formatLength(seconds: Double): String {
     return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
 }
 
-/** Audiobooks: Continue listening, then every book of the library, as covers. */
+/**
+ * Audiobooks: a dashboard of Continue listening, Recently added, then a row for each
+ * of the library's biggest series and authors, with every book one button away (All
+ * books). Each row loads only what it shows ([AudiobookDashboard]); an empty row is
+ * not drawn.
+ */
 @Composable
-fun AudiobooksScreen(onBook: (Long) -> Unit) {
+fun AudiobooksScreen(onBook: (Long) -> Unit, onAll: (Long) -> Unit) {
     val graph = LocalContext.current.graph
     val libs by graph.libraries.collectAsState()
     val bookLibs = libs.filter { it.kind == Features.KIND_AUDIOBOOK }
     if (bookLibs.isEmpty()) return Message("No audiobook library on this server.")
     var libId by rememberSaveable { mutableLongStateOf(bookLibs.first().id) }
     val lib = bookLibs.firstOrNull { it.id == libId } ?: bookLibs.first()
+    Loadable("dash${lib.id}", {
+        graph.api.audiobooksInProgress() to graph.api.audiobooks(lib.id, "added", AudiobookDashboard.ROW)
+    }) { (started, added) ->
+        val inProgress = AudiobookDashboard.continueRow(started, lib.id)
+        val groups = AudiobookDashboard.groups(added.series, added.authors)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item(key = "top") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (bookLibs.size > 1) {
+                            items(bookLibs, key = { "lib${it.id}" }) { l ->
+                                FilterChip(
+                                    selected = l.id == lib.id,
+                                    onClick = { libId = l.id },
+                                    label = { Text(l.name) },
+                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Brand.Tint),
+                                )
+                            }
+                        }
+                    }
+                    if (added.total > 0) QuietButton("All books", onClick = { onAll(lib.id) })
+                }
+            }
+            if (added.total == 0 && inProgress.isEmpty()) {
+                item(key = "empty") { Text("This library is empty. Scan it on the server.", color = Brand.Muted, modifier = Modifier.padding(16.dp)) }
+            }
+            if (inProgress.isNotEmpty()) item(key = "continue") { BookRow("Continue listening", inProgress, onBook) }
+            if (added.books.isNotEmpty()) item(key = "added") { BookRow("Recently added", added.books, onBook) }
+            items(groups, key = { it.key }) { g -> GroupRow(lib.id, g, onBook) }
+        }
+    }
+}
+
+/** A titled row of book covers. */
+@Composable
+private fun BookRow(title: String, books: List<AudiobookBook>, onBook: (Long) -> Unit) {
+    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = SectionTitle, modifier = Modifier.padding(horizontal = 16.dp))
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(books, key = { it.id }) { b -> BookCard(b, onClick = { onBook(b.id) }, width = 130.dp) }
+        }
+    }
+}
+
+/**
+ * A series' or an author's row. It loads on its own, so one slow row does not hold up
+ * the rest, and it is not drawn until it has books: a row that fails or comes back
+ * empty leaves no gap.
+ */
+@Composable
+private fun GroupRow(libraryId: Long, group: AudiobookDashboard.Group, onBook: (Long) -> Unit) {
+    val graph = LocalContext.current.graph
+    val books by produceState<List<AudiobookBook>>(emptyList(), libraryId, group) {
+        value = try {
+            val series = group.kind == AudiobookDashboard.Group.Kind.SERIES
+            graph.api.audiobooksBy(
+                libraryId,
+                author = group.name.takeUnless { series },
+                series = group.name.takeIf { series },
+                // A series in its order; an author's books by series, then title.
+                sort = if (series) "series" else "author",
+                limit = AudiobookDashboard.ROW,
+            ).books
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            emptyList()
+        }
+    }
+    if (books.isNotEmpty()) BookRow(group.title, books, onBook)
+}
+
+/** All books: every book of the library as covers, sorted as chosen. */
+@Composable
+fun AllBooksScreen(libraryId: Long, onBook: (Long) -> Unit) {
+    val graph = LocalContext.current.graph
     var sort by rememberSaveable { mutableStateOf(BookSort.Title) }
-    Loadable("books${lib.id}${sort.key}", { graph.api.audiobooksInProgress() to graph.api.audiobooks(lib.id, sort.key).books }) { (started, books) ->
+    Loadable("books$libraryId${sort.key}", { graph.api.audiobooks(libraryId, sort.key).books }) { books ->
         LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp),
             contentPadding = PaddingValues(16.dp),
@@ -90,29 +173,8 @@ fun AudiobooksScreen(onBook: (Long) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            val inProgress = started.filter { it.libraryId == lib.id || it.libraryId == 0L }
-            if (inProgress.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Continue listening", style = SectionTitle)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(inProgress, key = { it.id }) { b -> BookCard(b, onClick = { onBook(b.id) }, width = 130.dp) }
-                        }
-                    }
-                }
-            }
             item(span = { GridItemSpan(maxLineSpan) }) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (bookLibs.size > 1) {
-                        items(bookLibs, key = { "lib${it.id}" }) { l ->
-                            FilterChip(
-                                selected = l.id == lib.id,
-                                onClick = { libId = l.id },
-                                label = { Text(l.name) },
-                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Brand.Tint),
-                            )
-                        }
-                    }
                     items(BookSort.entries, key = { it.key }) { s ->
                         FilterChip(
                             selected = sort == s,

@@ -76,4 +76,18 @@ class AudiobookModelsTest {
         )
         assertTrue(cont.books.single().progress.inProgress)
     }
+
+    @Test
+    fun aPageCarriesTheLibrarysSeriesAndAuthors() {
+        val page = json.decodeFromString(
+            AudiobookPage.serializer(),
+            """{"books":[{"id":2,"library_id":4,"title":"First Steps"}],"total":31,
+              "authors":[{"name":"B. Writer","count":12}],"series":[{"name":"Steps","count":3},{"name":"Solo","count":1}]}""",
+        )
+        assertEquals(31, page.total)
+        assertEquals(listOf(AudiobookFacet("B. Writer", 12)), page.authors)
+        assertEquals(listOf("Steps", "Solo"), page.series.map { it.name })
+        // An older answer without them still decodes.
+        assertTrue(json.decodeFromString(AudiobookPage.serializer(), """{"books":[],"total":0}""").series.isEmpty())
+    }
 }

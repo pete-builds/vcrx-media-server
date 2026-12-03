@@ -47,13 +47,13 @@ class PodcastChartsTest {
     }
 
     @Test
-    fun subscribedFromTheServerOrFromThisScreen() {
-        val show = PodcastChartShow(title = "Harbor Laughs", feedUrl = "https://feeds.example.com/harbor.xml")
-        assertNull(PodcastCharts.subscribedId(show, emptyMap()))
-        assertEquals(7L, PodcastCharts.subscribedId(show.copy(subscribed = true, podcastId = 7), emptyMap()))
-        assertNull("subscribed without an id cannot open", PodcastCharts.subscribedId(show.copy(subscribed = true), emptyMap()))
-        assertNull("an id without subscribed is not the person's", PodcastCharts.subscribedId(show.copy(podcastId = 7), emptyMap()))
-        assertEquals(9L, PodcastCharts.subscribedId(show, mapOf(show.feedUrl to 9L)))
+    fun subscribedOnlyWhenTheServerSaysSoWithAnId() {
+        assertNull(PodcastCharts.serverId(false, null))
+        assertEquals(7L, PodcastCharts.serverId(true, 7))
+        assertNull("subscribed without an id cannot open", PodcastCharts.serverId(true, null))
+        assertNull("subscribed with a zero id cannot open", PodcastCharts.serverId(true, 0))
+        assertNull("an id without subscribed is not the person's", PodcastCharts.serverId(false, 7))
+        assertNull("a server that cannot say", PodcastCharts.serverId(null, 7))
     }
 
     @Test
@@ -115,9 +115,10 @@ class PodcastChartsTest {
 
     @Test
     fun subscribeStartsOncePerFeed() {
-        assertTrue(PodcastCharts.canStartSubscribe("f", emptySet(), emptySet()))
-        assertFalse("already running", PodcastCharts.canStartSubscribe("f", setOf("f"), emptySet()))
-        assertFalse("already subscribed", PodcastCharts.canStartSubscribe("f", emptySet(), setOf("f")))
-        assertFalse(PodcastCharts.canStartSubscribe("", emptySet(), emptySet()))
+        assertTrue(PodcastCharts.canStartSubscribe("f", emptySet()))
+        assertFalse("already running", PodcastCharts.canStartSubscribe("f", setOf("f")))
+        assertFalse(PodcastCharts.canStartSubscribe("", emptySet()))
+        assertFalse("its unsubscribe is running", PodcastCharts.canStartSubscribe("f", emptySet(), listOf("f")))
+        assertTrue(PodcastCharts.canStartSubscribe("f", emptySet(), listOf("g")))
     }
 }
