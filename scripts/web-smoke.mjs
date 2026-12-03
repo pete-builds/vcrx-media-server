@@ -691,10 +691,10 @@ async function main() {
 
   await music(s, evaluate, press, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
   await audiobooks(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
-  await audiobookDashboard(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
+  const net = interceptor(s, (fn) => listeners.push((m) => { if (m.sessionId === sessionId) fn(m); }));
+  await audiobookDashboard(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] }, net);
   await podcasts(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
-  await podcastDashboard(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] },
-    (fn) => listeners.push((m) => { if (m.sessionId === sessionId) fn(m); }));
+  await podcastDashboard(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] }, net);
   await liveMusicArchive(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
   // Extras: Harbor Lights has a -trailer file and two extras folders, and Quiet
   // Street a theme.mp3 (scripts/dev-server.sh). None may become a title of its
@@ -1421,6 +1421,41 @@ async function podcasts(s, evaluate, ids, ex) {
   if (ex.first()) fail("podcasts", `threw: ${ex.first()}`);
 }
 
+// interceptor answers the page's requests in flight, through the Fetch
+// domain: intercept(pattern, stage, handler) hands each matching request,
+// paused, to handler; stopIntercepting() lets everything through again.
+// onEvent registers a listener for the page's CDP events. Made once, so two
+// checks never both answer one paused request.
+function interceptor(s, onEvent) {
+  let paused = null;
+  onEvent(async (m) => {
+    if (m.method !== "Fetch.requestPaused") return;
+    try {
+      if (paused) await paused(m.params);
+      else await s("Fetch.continueRequest", { requestId: m.params.requestId });
+    } catch { /* the page went away */ }
+  });
+  const fulfill = (p, code, body, headers = [{ name: "Content-Type", value: "application/json" }]) => s("Fetch.fulfillRequest",
+    { requestId: p.requestId, responseCode: code, responseHeaders: headers, body: Buffer.from(JSON.stringify(body)).toString("base64") });
+  return {
+    async intercept(urlPattern, requestStage, handler) {
+      paused = handler;
+      await s("Fetch.enable", { patterns: [{ urlPattern, requestStage }] });
+    },
+    async stopIntercepting() {
+      await s("Fetch.disable");
+      paused = null;
+    },
+    fulfill,
+    // rewrite answers a paused response with its own JSON, changed by fn.
+    rewrite: (fn) => async (p) => {
+      const b = await s("Fetch.getResponseBody", { requestId: p.requestId });
+      const json = JSON.parse(b.base64Encoded ? Buffer.from(b.body, "base64").toString("utf8") : b.body);
+      await fulfill(p, p.responseStatusCode, fn(json, p), p.responseHeaders);
+    },
+  };
+}
+
 // freshPage loads the app anew at path: a new document, which asks for /me
 // again and has counted no requests yet. (A reload right after a hash change
 // can reload the page before the change, so it goes by way of about:blank.)
@@ -1448,38 +1483,13 @@ async function freshPage(s, path) {
 // podcasts.search off (the /me answer
 // rewritten in flight) the page has no search, no Popular and asks nothing of
 // the categories, charts or search routes.
-async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
+async function podcastDashboard(s, evaluate, ids, ex, net) {
   if (!ids.podcasts) return; // podcasts() above has failed already
   const wait = (cond, n = 60) => `for (let i = 0; i < ${n} && !(${cond}); i++) await new Promise((r) => setTimeout(r, 150));`;
   const where = "podcast dashboard";
   console.log(where);
   ex.reset();
-  // Requests answered in flight: the handler set by intercept() takes each
-  // one paused; with none set, it goes on.
-  let paused = null;
-  onEvent(async (m) => {
-    if (m.method !== "Fetch.requestPaused") return;
-    try {
-      if (paused) await paused(m.params);
-      else await s("Fetch.continueRequest", { requestId: m.params.requestId });
-    } catch { /* the page went away */ }
-  });
-  const intercept = async (urlPattern, requestStage, handler) => {
-    paused = handler;
-    await s("Fetch.enable", { patterns: [{ urlPattern, requestStage }] });
-  };
-  const stopIntercepting = async () => {
-    await s("Fetch.disable");
-    paused = null;
-  };
-  const fulfill = (p, code, body, headers = [{ name: "Content-Type", value: "application/json" }]) => s("Fetch.fulfillRequest",
-    { requestId: p.requestId, responseCode: code, responseHeaders: headers, body: Buffer.from(JSON.stringify(body)).toString("base64") });
-  // rewrite answers a paused response with its own JSON, changed by fn.
-  const rewrite = (fn) => async (p) => {
-    const b = await s("Fetch.getResponseBody", { requestId: p.requestId });
-    const json = JSON.parse(b.base64Encoded ? Buffer.from(b.body, "base64").toString("utf8") : b.body);
-    await fulfill(p, p.responseStatusCode, fn(json, p), p.responseHeaders);
-  };
+  const { intercept, stopIntercepting, fulfill, rewrite } = net;
   // Daily Tide: eight recent episodes, not in the directory (dev-feeds), so
   // there are more new episodes than the dashboard lists before "All".
   const daily = new URL("/directory/9004.xml", process.env.VCRX_SMOKE_FEED || `http://127.0.0.1:${Number(new URL(base).port) + 1000}/feed.xml`).href;
@@ -1529,7 +1539,9 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
   if (!/left$/.test(first.left)) fail(where, `a Continue listening card says "${first.left}", not the time left`);
   if (prep.newTotal <= 5) fail(where, `the server has ${prep.newTotal} new episodes; Daily Tide (dev-feeds) should bring more than five`);
   if (first.newCount !== Math.min(5, prep.newTotal)) fail(where, `New episodes lists ${first.newCount} before All new episodes, not the first five`);
-  if (first.allNew !== `All ${prep.newTotal} new episodes`) fail(where, `the button under New episodes reads "${first.allNew}", not "All ${prep.newTotal} new episodes"`);
+  // The same rule as the page: at the load limit (50) there may be more, so no "All".
+  const wantAll = prep.newTotal >= 50 ? `The ${prep.newTotal} newest episodes` : `All ${prep.newTotal} new episodes`;
+  if (first.allNew !== wantAll) fail(where, `the button under New episodes reads "${first.allNew}", not "${wantAll}"`);
   const allNew = await evaluate(`document.querySelector('[data-row="new"] .podcast-all-new')?.click();
     ${wait(`document.querySelectorAll('[data-row="new"] .episode').length > 5`)}
     return document.querySelectorAll('[data-row="new"] .episode').length;`);
@@ -1687,6 +1699,26 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
   if (!emptyChart.slot || emptyChart.children !== 0) fail(where, `an empty chart drew "${emptyChart.text.replace(/\s+/g, " ").slice(0, 120)}"`);
   await freshPage(s, "/podcasts");
 
+  // A slow place lookup never overrides a newer choice: Continue listening
+  // is clicked while its place is held back in flight, then a new episode
+  // is played; when the place arrives, the new episode keeps playing.
+  await intercept("*/api/v1/podcasts/episodes/*/progress", "Request", async (p) => {
+    if (p.request.method === "GET") await sleep(1500);
+    await s("Fetch.continueRequest", { requestId: p.requestId });
+  });
+  const race = await evaluate(`const stop = document.querySelector("#music-bar .mb-btn[aria-label^='Stop']"); if (stop) stop.click();
+    ${wait(`document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]') && document.querySelector('[data-row="new"] .episode .episode-play')`)}
+    document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]').click();
+    await new Promise((r) => setTimeout(r, 200));
+    const b = document.querySelector('[data-row="new"] .episode');
+    b.querySelector(".episode-play").click();
+    await new Promise((r) => setTimeout(r, 2500));
+    return { want: b.dataset.episode, got: (document.getElementById("music-bar") || {}).dataset?.episode || null };`);
+  await stopIntercepting();
+  if (race.got !== race.want) fail(where, `a slow Continue listening lookup took over: the bar plays episode ${race.got}, not ${race.want} chosen after it`);
+  await evaluate(`const b = document.querySelector("#music-bar .mb-btn[aria-label^='Stop']"); if (b) b.click();
+    await new Promise((r) => setTimeout(r, 800));`);
+
   // Continue listening resumes from where it stopped, with a real mouse click.
   const cont = await evaluate(`${wait(`document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]')`)}
     const b = document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]');
@@ -1739,6 +1771,18 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
         ${wait(`!${card}`, 80)}
         return !${card};`);
       if (!gone) fail(where, "an episode played to its end stays in Continue listening");
+      // Redrawing New episodes (All, then Fewer) does not bring it back.
+      const toggled = await evaluate(`const seen = [];
+        for (let i = 0; i < 2; i++) {
+          const b = document.querySelector('[data-row="new"] .podcast-all-new');
+          if (!b) break;
+          const label = b.textContent;
+          b.click();
+          ${wait(`document.querySelector('[data-row="new"] .podcast-all-new') && document.querySelector('[data-row="new"] .podcast-all-new').textContent !== label`)}
+          seen.push(!!${card});
+        }
+        return seen;`);
+      if (toggled.length !== 2 || toggled.some(Boolean)) fail(where, `after All and Fewer the finished episode is back in Continue listening: ${JSON.stringify(toggled)}`);
     }
     await evaluate(`const b = document.querySelector("#music-bar .mb-btn[aria-label^='Stop']"); if (b) b.click();
       await new Promise((r) => setTimeout(r, 500));`);
@@ -1778,7 +1822,7 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
 // listening asks this library's books in progress, not every library's. One
 // request brings the library's author and series lists; each series or author row
 // asks without them (facets=0), so the lists are not sent once per row.
-async function audiobookDashboard(s, evaluate, ids, ex) {
+async function audiobookDashboard(s, evaluate, ids, ex, net) {
   if (!ids.books || !ids.mp3Book) return; // audiobooks() above has failed already
   const wait = (cond, n = 60) => `for (let i = 0; i < ${n} && !(${cond}); i++) await new Promise((r) => setTimeout(r, 150));`;
   const where = "audiobook dashboard";
@@ -1818,6 +1862,15 @@ async function audiobookDashboard(s, evaluate, ids, ex) {
     return { cards: document.querySelectorAll(".book-grid .book-card").length, crumb: (document.querySelector(".books-crumb a") || {}).getAttribute?.("href") || "" };`);
   if (grid.cards !== 3) fail(where, `All books shows ${grid.cards} books`);
   if (grid.crumb !== `#/audiobooks/${ids.books}`) fail(where, `All books does not link back to the dashboard (${grid.crumb})`);
+  // Continue listening failing (500) leaves its row out, and the rest of the page draws.
+  await net.intercept("*/api/v1/audiobooks/libraries/*/books?*state=in_progress*", "Request",
+    (p) => net.fulfill(p, 500, { error: "internal", message: "Something went wrong." }));
+  await freshPage(s, `/audiobooks/${ids.books}`);
+  const failedRow = await evaluate(`${wait(`document.querySelector('[data-row="added"] .book-card') || document.querySelector("#view .error-box")`)}
+    return { added: !!document.querySelector('[data-row="added"] .book-card'), cont: !!document.querySelector('[data-row="continue"]'),
+      error: !!document.querySelector("#view .error-box") };`);
+  await net.stopIntercepting();
+  if (!failedRow.added || failedRow.error || failedRow.cont) fail(where, `with Continue listening failing the page shows ${JSON.stringify(failedRow)}, not the other rows`);
   await evaluate(`const { api } = await import("/js/api.js"); await api("/audiobooks/books/${ids.mp3Book}/finished", { method: "DELETE" });`);
   if (ex.first()) fail(where, `threw: ${ex.first()}`);
 }

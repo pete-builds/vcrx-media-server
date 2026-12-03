@@ -88,7 +88,8 @@ async function audiobookDashboardView({ match }) {
   // Continue listening asks this library's books, so the row's limit counts
   // only its books, not those of other audiobook libraries.
   const [started, added] = await Promise.all([
-    api(`/audiobooks/libraries/${id}/books?state=in_progress&sort=recent&facets=0&limit=${ROW}`),
+    // A failure here only leaves the row out.
+    api(`/audiobooks/libraries/${id}/books?state=in_progress&sort=recent&facets=0&limit=${ROW}`).catch(() => ({ books: [] })),
     api(`/audiobooks/libraries/${id}/books?sort=added&limit=${ROW}`),
   ]);
   const all = `#/audiobooks/${id}/all`;

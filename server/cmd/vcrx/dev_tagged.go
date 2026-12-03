@@ -392,14 +392,18 @@ func devDirectory(mux *http.ServeMux, dir string) {
 		var items strings.Builder
 		for i := n; i >= 1; i-- {
 			// Newest first, a day apart, the sample tones in turn.
-			file := fmt.Sprintf("episode-%d.mp3", 2-i%2)
+			file, secs := "episode-2.mp3", 15
+			if i%2 == 1 {
+				file, secs = "episode-1.mp3", 20
+			}
 			_, _ = fmt.Fprintf(&items, `<item>
   <title>%s: Tide %d</title>
   <guid isPermaLink="false">dev-%d-%d</guid>
   <pubDate>%s</pubDate>
+  <itunes:duration>%d</itunes:duration>
   <enclosure url="%s/%s" type="audio/mpeg" length="%d"/>
 </item>
-`, show.title, i, show.id, i, now.Add(-time.Duration(n-i+1)*time.Hour*20).Format(time.RFC1123Z), origin(r), file, size[file])
+`, show.title, i, show.id, i, now.Add(-time.Duration(n-i+1)*time.Hour*20).Format(time.RFC1123Z), secs, origin(r), file, size[file])
 		}
 		w.Header().Set("Content-Type", "application/rss+xml")
 		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
