@@ -64,7 +64,7 @@ Each item says what was asked, what exists today, and the shape of the work, so 
 
 **Shape of the work:** web and TV. Web: a More menu in the top bar holding Podcasts, Audiobooks (the audiobook libraries) and Live Music, so the bar keeps Home, the video and music libraries, IPTV and (for admins) Activity; the phone's More sheet keeps them as now. TV: one More entry in the rail that opens a small page of those three, each with its icon; Back returns to the rail on More. The More entry shows only when at least one of the three is on for the user, and goes straight to the section when only one is. Keep `drawTabs`' behaviour and the web smoke's nav checks, updated for the new place.
 
-### 9. ~~Podcast and audiobook dashboards on the Android phone and the web~~ (built: phone slice 1 in #178, slice 2 in #179; the web app in #WEBPR)
+### 9. ~~Podcast and audiobook dashboards on the Android phone and the web~~ (built: phone slice 1 in #178, slice 2 in #179; the web app in #182)
 
 **Asked (later the same evening):** dashboards for podcasts and audiobooks in the phone app, a podcast search, and popular podcasts by category, with the categories each user picks.
 
