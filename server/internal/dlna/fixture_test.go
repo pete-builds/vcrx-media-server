@@ -28,6 +28,10 @@ const (
 	libTV      = 3
 	libMusic   = 4
 	libBooks   = 5
+	// Never ticked either: a music and an audiobook library, so every kind
+	// of id has an unshared case.
+	libPrivMusic = 6
+	libPrivBooks = 7
 
 	movieItem     = 10 // "Harbor Lights", in Movies, with two versions
 	movieVersion  = 100
@@ -47,6 +51,11 @@ const (
 	bookID        = 50
 	bookFile1     = 51
 	bookFile2     = 52
+	privArtist    = 60
+	privAlbum     = 61
+	privTrack     = 62
+	privBook      = 70
+	privBookFile  = 71
 )
 
 // fileBytes is every media file's content: 256 distinct bytes, so a range
@@ -101,7 +110,8 @@ func newFixture(t *testing.T) *fixture {
 	for _, l := range []struct {
 		id         int
 		name, kind string
-	}{{libMovies, "Movies", "movie"}, {libPrivate, "Private", "movie"}, {libTV, "TV", "show"}, {libMusic, "Music", "music"}, {libBooks, "Books", "audiobook"}} {
+	}{{libMovies, "Movies", "movie"}, {libPrivate, "Private", "movie"}, {libTV, "TV", "show"}, {libMusic, "Music", "music"}, {libBooks, "Books", "audiobook"},
+		{libPrivMusic, "Private Music", "music"}, {libPrivBooks, "Private Books", "audiobook"}} {
 		exec(`INSERT INTO libraries (id, name, kind, root_path, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0)`, l.id, l.name, l.kind, filepath.Join(dir, l.name))
 	}
 	item := func(id, lib int, kind string, parent any, title string, season, ep any) {
@@ -141,6 +151,20 @@ func newFixture(t *testing.T) *fixture {
 		exec(`INSERT INTO audiobook_files (id, library_id, book_id, path, rel_path, size, mtime, position, title, duration_ms, added_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, 256, 0, ?, ?, 60000, 0, 0)`, bf, libBooks, bookID, p, filepath.Base(p), i, fmt.Sprintf("Part %d", i+1))
 	}
+
+	exec(`INSERT INTO music_artists (id, library_id, group_key, name, sort_name, added_at, updated_at) VALUES (?, ?, 'pa', 'Hidden Band', 'Hidden Band', 0, 0)`, privArtist, libPrivMusic)
+	exec(`INSERT INTO music_albums (id, library_id, artist_id, group_key, title, sort_title, year, folder, cover_path, added_at, updated_at)
+		VALUES (?, ?, ?, 'hb', 'Hidden Album', 'Hidden Album', 2020, 'Hidden Band/Hidden Album', 'Hidden Band/Hidden Album/cover.jpg', 0, 0)`, privAlbum, libPrivMusic, privArtist)
+	pt := file("Private Music", "Hidden Band/Hidden Album/01.flac")
+	exec(`INSERT INTO music_tracks (id, library_id, album_id, artist_id, path, rel_path, size, mtime, title, artist_name, track_number, duration_ms, added_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, '01.flac', 256, 0, 'Hidden Track', 'Hidden Band', 1, 12000, 0, 0)`, privTrack, libPrivMusic, privAlbum, privArtist, pt)
+	exec(`INSERT INTO audiobook_books (id, library_id, group_key, folder, title, sort_title, author, author_sort, cover_path, added_at, updated_at)
+		VALUES (?, ?, 'hb', 'Hidden', 'Hidden Book', 'Hidden Book', 'B. Writer', 'Writer, B.', 'Hidden/cover.jpg', 0, 0)`, privBook, libPrivBooks)
+	pb := file("Private Books", "Hidden/Part 1.m4b")
+	exec(`INSERT INTO audiobook_files (id, library_id, book_id, path, rel_path, size, mtime, position, title, duration_ms, added_at, updated_at)
+		VALUES (?, ?, ?, ?, 'Part 1.m4b', 256, 0, 0, 'Hidden Part', 60000, 0, 0)`, privBookFile, libPrivBooks, privBook, pb)
+	// The shared book has a cover too, as a control for the hidden one.
+	exec(`UPDATE audiobook_books SET cover_path = 'Tide/cover.jpg' WHERE id = ?`, bookID)
 
 	f.s = New(Options{DB: conn, Log: discard(), ServerName: "Den <VCRX> & Co", Version: "test", DefaultPort: 0, MainPort: 3750, Art: fakeArt{dir}})
 	f.s.ssdpListen = "127.0.0.1:0"

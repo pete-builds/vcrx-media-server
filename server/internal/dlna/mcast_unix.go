@@ -5,17 +5,17 @@ package dlna
 import (
 	"net"
 	"net/netip"
-	"runtime"
 	"syscall"
 )
 
-// reuseControl sets SO_REUSEADDR (and SO_REUSEPORT on the BSDs and macOS,
-// where binding a shared UDP port needs it) before the SSDP socket binds.
+// reuseControl sets SO_REUSEADDR and SO_REUSEPORT before the SSDP socket
+// binds, so VCRX can share UDP 1900 with another media server on the host,
+// whichever of the two that one set.
 func reuseControl(_, _ string, c syscall.RawConn) error {
 	var serr error
 	err := c.Control(func(fd uintptr) {
 		serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
-		if serr == nil && runtime.GOOS != "linux" {
+		if serr == nil {
 			serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, reusePort, 1)
 		}
 	})

@@ -970,6 +970,7 @@ async function main() {
       return gone ? { ok: true } : { why: "the subtitle was still listed after Delete" };`);
     if (!del.ok) fail("subtitles delete", del.why);
   }
+  await dlnaSettings(s, evaluate);
   await profilePicker(s, evaluate, () => exceptions, (v) => { exceptions = v; });
   await inviteLoop(s, evaluate, () => exceptions, (v) => { exceptions = v; });
   await invitedListening(s, evaluate, ids);
@@ -1641,6 +1642,41 @@ async function hlsMSE(evaluate, ids) {
 // "Who's watching?" on a phone: a kid's profile with a PIN refuses a wrong
 // PIN on the pad and opens with the right one; back on the admin, reached
 // from the kid, it asks for the password. Leaves the browser as the admin.
+// Settings > DLNA: a save that leaves the port alone stores none (0), so the
+// port keeps following dlna.port in vcrx.yaml; a typed port is stored, and
+// typing the default again goes back to following it. The page also names
+// the network DLNA would use. DLNA stays off: nothing is bound.
+async function dlnaSettings(s, evaluate) {
+  console.log("settings: DLNA stores a port only when one is typed");
+  await s("Page.navigate", { url: `${base}/#/settings/dlna` });
+  const r = await evaluate(`
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const wait = async (sel) => { for (let i = 0; i < 40 && !document.querySelector(sel); i++) await sleep(150); return document.querySelector(sel); };
+    const status = () => fetch("/api/v1/admin/dlna").then((r) => r.json());
+    const save = async (port) => {
+      const input = await wait(".dlna-form input[name=port]");
+      if (!input) return null;
+      if (port !== undefined) input.value = String(port);
+      const before = document.querySelector(".dlna-form");
+      document.querySelector(".dlna-form button[type=submit]").click();
+      for (let i = 0; i < 40 && document.querySelector(".dlna-form") === before; i++) await sleep(150);
+      return status();
+    };
+    const first = await status();
+    const untouched = await save();
+    if (!untouched) return { why: "no DLNA form" };
+    const typed = await save(first.default_port + 7);
+    const back = await save(first.default_port);
+    return { enabled: untouched.enabled, untouched: untouched.configured_port, typed: typed.configured_port, back: back.configured_port,
+      want: first.default_port + 7, network: !!document.querySelector(".dlna-interfaces") };`);
+  if (r.why) return fail("dlna", r.why);
+  if (r.enabled) fail("dlna", "the save turned DLNA on");
+  if (r.untouched !== 0) fail("dlna", `a save that left the port alone stored ${r.untouched}`);
+  if (r.typed !== r.want) fail("dlna", `a typed port ${r.want} was stored as ${r.typed}`);
+  if (r.back !== 0) fail("dlna", `typing the default again stored ${r.back}`);
+  if (!r.network) fail("dlna", "the page does not say which network DLNA uses");
+}
+
 async function profilePicker(s, evaluate, getExceptions, setExceptions) {
   console.log("profile picker (PIN pad, 390 px)");
   setExceptions([]);

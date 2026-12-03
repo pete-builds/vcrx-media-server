@@ -206,7 +206,7 @@ func (s *Service) connectionManager(w http.ResponseWriter, action string, args m
 }
 
 func (s *Service) contentDirectory(w http.ResponseWriter, r *http.Request, action string, args map[string]string) {
-	update := strconv.FormatUint(uint64(s.updateID.Load()), 10)
+	update := strconv.FormatUint(uint64(s.systemUpdateID(r.Context())), 10)
 	switch action {
 	case "GetSearchCapabilities":
 		writeResponse(w, cdsType, action, []kv{{"SearchCaps", ""}})

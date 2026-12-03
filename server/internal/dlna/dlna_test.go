@@ -18,25 +18,28 @@ func TestPickIfaces(t *testing.T) {
 	t.Parallel()
 	up := net.FlagUp | net.FlagMulticast | net.FlagBroadcast
 	p := netip.MustParsePrefix
+	// Addresses are the repo's documentation values (scripts/check-private.sh);
+	// a prefix is built from an address and a length so no real subnet is named.
+	pf := func(a string, bits int) netip.Prefix { return netip.PrefixFrom(netip.MustParseAddr(a), bits) }
 	all := []osIface{
 		{Name: "lo", Flags: net.FlagUp | net.FlagLoopback | net.FlagMulticast, Addrs: []netip.Prefix{p("127.0.0.1/8"), p("::1/128")}},
-		{Name: "eno1", Index: 2, Flags: up, Addrs: []netip.Prefix{p("192.168.86.20/24"), p("fe80::1/64")}},
-		{Name: "docker0", Flags: up, Addrs: []netip.Prefix{p("172.17.0.1/16")}},
-		{Name: "br-1a2b3c", Flags: up, Addrs: []netip.Prefix{p("172.18.0.1/16")}},
-		{Name: "veth12ab", Flags: up, Addrs: []netip.Prefix{p("172.17.0.5/16")}},
-		{Name: "incusbr0", Flags: up, Addrs: []netip.Prefix{p("10.10.10.1/24")}},
-		{Name: "virbr0", Flags: up, Addrs: []netip.Prefix{p("192.168.122.1/24")}},
-		{Name: "tailscale0", Flags: net.FlagUp | net.FlagPointToPoint | net.FlagMulticast, Addrs: []netip.Prefix{p("100.101.102.103/32")}},
-		{Name: "wlan0", Flags: net.FlagMulticast, Addrs: []netip.Prefix{p("192.168.1.9/24")}},          // down
-		{Name: "eth1", Flags: up, Addrs: []netip.Prefix{p("203.0.113.5/24")}},                          // public
-		{Name: "eth2", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []netip.Prefix{p("10.1.0.2/16")}}, // no multicast
-		{Name: "eth3", Flags: up, Addrs: []netip.Prefix{p("100.64.0.9/10")}},                           // CGNAT, Tailscale's range
+		{Name: "eno1", Index: 2, Flags: up, Addrs: []netip.Prefix{pf("192.168.1.20", 24), p("fe80::1/64")}},
+		{Name: "docker0", Flags: up, Addrs: []netip.Prefix{pf("172.16.0.1", 16)}},
+		{Name: "br-1a2b3c", Flags: up, Addrs: []netip.Prefix{pf("192.168.16.1", 20)}},
+		{Name: "veth12ab", Flags: up, Addrs: []netip.Prefix{pf("192.168.16.5", 20)}},
+		{Name: "incusbr0", Flags: up, Addrs: []netip.Prefix{pf("10.9.9.9", 24)}},
+		{Name: "virbr0", Flags: up, Addrs: []netip.Prefix{pf("192.168.0.1", 24)}},
+		{Name: "tailscale0", Flags: net.FlagUp | net.FlagPointToPoint | net.FlagMulticast, Addrs: []netip.Prefix{pf("100.101.102.103", 32)}},
+		{Name: "wlan0", Flags: net.FlagMulticast, Addrs: []netip.Prefix{pf("192.168.1.9", 24)}},         // down
+		{Name: "eth1", Flags: up, Addrs: []netip.Prefix{p("203.0.113.5/24")}},                           // public
+		{Name: "eth2", Flags: net.FlagUp | net.FlagBroadcast, Addrs: []netip.Prefix{pf("10.0.0.5", 8)}}, // no multicast
+		{Name: "eth3", Flags: up, Addrs: []netip.Prefix{pf("100.64.0.1", 10)}},                          // CGNAT, Tailscale's range
 	}
 	got, err := pickIfaces(all, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Iface{{Name: "eno1", Index: 2, Addr: netip.MustParseAddr("192.168.86.20"), Prefix: p("192.168.86.0/24")}}
+	want := []Iface{{Name: "eno1", Index: 2, Addr: netip.MustParseAddr("192.168.1.20"), Prefix: p("192.168.1.0/24")}}
 	if !sameIfaces(got, want) {
 		t.Fatalf("auto pick = %+v, want only eno1", got)
 	}
@@ -65,11 +68,16 @@ func TestPickIfaces(t *testing.T) {
 
 func TestClientAllowed(t *testing.T) {
 	t.Parallel()
-	ifaces := []Iface{{Name: "eno1", Addr: netip.MustParseAddr("192.168.86.20"), Prefix: netip.MustParsePrefix("192.168.86.0/24")}}
+	ifaces := []Iface{{Name: "eno1", Addr: netip.MustParseAddr("192.168.1.20"), Prefix: netip.MustParsePrefix("192.168.1.0/24")}}
 	for addr, want := range map[string]bool{
-		"192.168.86.50":          true,
-		"::ffff:192.168.86.50":   true,
-		"192.168.87.50":          false, // another subnet
+		"192.168.1.50":           true,
+		"::ffff:192.168.1.50":    true,
+		"192.168.1.1":            true,
+		"192.168.1.254":          true,
+		"192.168.1.0":            false, // the subnet's own address
+		"192.168.1.255":          false, // its broadcast address: one reply would reach every device
+		"255.255.255.255":        false,
+		"192.168.0.50":           false, // another subnet
 		"10.0.0.5":               false,
 		"127.0.0.1":              false, // Caddy on the same host proxies from here
 		"100.101.102.103":        false, // Tailscale
@@ -101,7 +109,7 @@ func TestClientAllowed(t *testing.T) {
 func TestGuard(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	for _, from := range []string{"192.168.2.9:5000", "127.0.0.1:5000", "100.101.102.103:5000", "[::1]:5000", "[fd7a:115c:a1e0::1]:5000", "10.0.0.1:5000"} {
+	for _, from := range []string{"192.168.0.9:5000", "127.0.0.1:5000", "100.101.102.103:5000", "[::1]:5000", "[fd7a:115c:a1e0::1]:5000", "10.0.0.5:5000", "192.168.1.255:5000"} {
 		if w := f.do("GET", descPath, from, "", nil); w.Code != http.StatusForbidden {
 			t.Errorf("device.xml from %s: %d, want 403", from, w.Code)
 		}
@@ -246,6 +254,37 @@ func TestUnsharedLibrariesNeverReachable(t *testing.T) {
 	}
 	if w := f.do("GET", "/dlna/art/i20.jpg", f.home, "", nil); w.Code != http.StatusNotFound {
 		t.Errorf("Private's poster: %d, want 404", w.Code)
+	}
+
+	// Music and audiobooks too: every kind of id in an unticked library is
+	// unknown to Browse, and its files and covers are not found. The same
+	// ids' shared counterparts work, so each refusal is the fence.
+	for _, c := range []struct{ hidden, shared string }{
+		{"l6", "l4"}, {"l7", "l5"},
+		{oid('a', privArtist), oid('a', artistID)}, {oid('b', privAlbum), oid('b', albumID)}, {oid('t', privTrack), oid('t', track1)},
+		{oid('k', privBook), oid('k', bookID)}, {oid('f', privBookFile), oid('f', bookFile1)},
+	} {
+		if r := f.browse(c.shared, "BrowseMetadata", 0, 0); r.fault != 0 || len(r.items)+len(r.containers) != 1 {
+			t.Errorf("control: shared %s: fault %d", c.shared, r.fault)
+		}
+		for _, flag := range []string{"BrowseMetadata", "BrowseDirectChildren"} {
+			if r := f.browse(c.hidden, flag, 0, 0); r.fault != 701 || len(r.items)+len(r.containers) != 0 {
+				t.Errorf("%s %s in an unticked library: fault %d, %d objects; want 701 and nothing", flag, c.hidden, r.fault, len(r.items)+len(r.containers))
+			}
+		}
+	}
+	for _, c := range []struct{ hidden, shared string }{
+		{"/dlna/media/t" + strconv.Itoa(privTrack) + ".flac", "/dlna/media/t" + strconv.Itoa(track1) + ".flac"},
+		{"/dlna/media/f" + strconv.Itoa(privBookFile) + ".m4b", "/dlna/media/f" + strconv.Itoa(bookFile1) + ".m4b"},
+		{"/dlna/art/b" + strconv.Itoa(privAlbum) + ".jpg", "/dlna/art/b" + strconv.Itoa(albumID) + ".jpg"},
+		{"/dlna/art/k" + strconv.Itoa(privBook) + ".jpg", "/dlna/art/k" + strconv.Itoa(bookID) + ".jpg"},
+	} {
+		if w := f.do("GET", c.shared, f.home, "", nil); w.Code != http.StatusOK {
+			t.Errorf("control: %s: %d", c.shared, w.Code)
+		}
+		if w := f.do("GET", c.hidden, f.home, "", nil); w.Code != http.StatusNotFound {
+			t.Errorf("%s in an unticked library: %d, want 404", c.hidden, w.Code)
+		}
 	}
 
 	// Untick Movies: gone from the root, its ids, its file and its poster.

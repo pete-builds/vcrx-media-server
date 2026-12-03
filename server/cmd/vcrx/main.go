@@ -513,6 +513,15 @@ func serve() error {
 	}
 	// On the way out, TVs are told the server has gone (ssdp:byebye).
 	defer srv.DLNA.Stop()
+	// A finished scan may have changed what DLNA lists; clients are told
+	// through SystemUpdateID on their next Browse.
+	finished := scanner.OnFinished
+	scanner.OnFinished = func(lib library.Library, run library.Run) {
+		if finished != nil {
+			finished(lib, run)
+		}
+		srv.DLNA.Changed()
+	}
 	srv.MarkerHours = markerHours
 	if markerJob != nil {
 		srv.Markers = markerJob

@@ -281,7 +281,8 @@ func sourceProtocolInfo() string {
 
 // subscriptions accepts UPnP event subscriptions so clients that insist on
 // one are content. Events are never sent: they would be outbound TCP
-// connections to the client, which this server does not make.
+// connections to the client, which this server does not make. At most
+// maxSubs are kept; past that the least recently renewed is dropped.
 type subscriptions struct {
 	mu sync.Mutex
 	m  map[string]time.Time
@@ -322,8 +323,15 @@ func (s *Service) subscribe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(s.subs.m) >= maxSubs {
-			http.Error(w, "Too many subscriptions", http.StatusServiceUnavailable)
-			return
+			// Expired ones are already gone; make room by dropping the one
+			// renewed longest ago, so no client can lock the rest out.
+			oldest, at := "", time.Time{}
+			for k, exp := range s.subs.m {
+				if oldest == "" || exp.Before(at) {
+					oldest, at = k, exp
+				}
+			}
+			delete(s.subs.m, oldest)
 		}
 		var b [16]byte
 		_, _ = rand.Read(b[:])

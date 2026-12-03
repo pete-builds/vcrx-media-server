@@ -198,9 +198,8 @@ func (d *ssdpServer) serve() {
 		if n == len(buf) {
 			continue // too long to be a real search; dropped, never half read
 		}
-		ifaces, port := d.state()
-		f, ok := ifaceFor(ifaces, src.Addr())
-		if !ok || !clientAllowed(ifaces, src.Addr(), d.svc.allowLoopback) {
+		ifaces, _ := d.state()
+		if _, ok := ifaceFor(ifaces, src.Addr()); !ok || !clientAllowed(ifaces, src.Addr(), d.svc.allowLoopback) {
 			continue
 		}
 		st, mx, ok := parseMSearch(buf[:n])
@@ -208,7 +207,7 @@ func (d *ssdpServer) serve() {
 			continue
 		}
 		ts := matchST(d.svc.uuid, st)
-		if len(ts) == 0 {
+		if len(ts) == 0 || !d.svc.limit.allow(src.Addr().Unmap()) {
 			continue
 		}
 		select {
@@ -227,6 +226,14 @@ func (d *ssdpServer) serve() {
 					return
 				case <-t.C:
 				}
+			}
+			// The address and port are read when the reply goes, not when the
+			// search came: a port change in between must not send a TV to a
+			// port that has closed.
+			ifaces, port := d.state()
+			f, ok := ifaceFor(ifaces, src.Addr())
+			if !ok {
+				return
 			}
 			for _, t := range ts {
 				_, _ = d.conn.WriteToUDPAddrPort(d.svc.searchReply(t, f.Addr, port), src)

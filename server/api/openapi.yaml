@@ -2455,8 +2455,8 @@ paths:
       summary: >-
         Switch DLNA on or off, tick the libraries it shares, and choose its TCP port, applied at once without a
         restart: turning it off says goodbye on the network and closes its ports; a new port is opened before the old
-        one closes, and TVs are told the new address. 400 when the port is outside 1024 to 65535 or is the main
-        server's port, or a library does not exist. 409 dlna_unavailable when the settings cannot be applied (the port
+        one closes, and TVs are told the new address. 400 when enabled or library_ids is missing, the port is outside
+        1024 to 65535 or is the main server's port, or a library does not exist. 409 dlna_unavailable when the settings cannot be applied (the port
         is in use, no home network interface): nothing is saved and what ran before keeps running.
       requestBody:
         required: true
@@ -4701,20 +4701,41 @@ components:
             next_send: { type: [integer, "null"], description: Null while off. }
     DLNASettings:
       type: object
-      required: [enabled]
+      required: [enabled, library_ids]
       properties:
         enabled: { type: boolean }
         port:
           type: integer
-          description: The DLNA TCP port, 1024 to 65535 and not the main port. 0 or left out is the default (dlna.port in vcrx.yaml, 3751).
-        library_ids: { type: array, items: { type: integer }, description: The libraries DLNA shares; every other library stays hidden from it. }
+          description: >-
+            The DLNA TCP port, 1024 to 65535 and not the main port. 0 or left out follows the default (dlna.port in
+            vcrx.yaml, 3751), and keeps following it if that changes.
+        library_ids:
+          type: array
+          items: { type: integer }
+          description: >-
+            The libraries DLNA shares; every other library stays hidden from it. Required, so leaving it out is a 400
+            rather than unticking everything; send [] to share none.
     DLNAStatus:
       type: object
-      required: [enabled, running, port, default_port, main_port, ssdp_port, friendly_name, addresses, libraries]
+      required: [enabled, running, port, configured_port, default_port, main_port, ssdp_port, friendly_name, interfaces, addresses, libraries]
       properties:
         enabled: { type: boolean, description: Saved as on. }
         running: { type: boolean, description: Actually serving right now. }
-        port: { type: integer, description: The port in use, or the saved one while off. }
+        port: { type: integer, description: The port in use, or the one it would use while off. }
+        configured_port: { type: integer, description: The port saved in Settings; 0 follows default_port. }
+        interfaces:
+          type: array
+          description: >-
+            The home network addresses DLNA runs on, or would run on if turned on now, so an admin can see it picked
+            the home network and not a container bridge.
+          items:
+            type: object
+            required: [name, address, subnet]
+            properties:
+              name: { type: string }
+              address: { type: string }
+              subnet: { type: string, description: Only clients inside it are answered. }
+        interfaces_error: { type: string, description: Why no home network interface was found, while off. }
         default_port: { type: integer }
         main_port: { type: integer, description: The main server's port, which DLNA never takes. }
         ssdp_port: { type: integer, description: "UDP 1900: discovery, fixed by the UPnP standard." }

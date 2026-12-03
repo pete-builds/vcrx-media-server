@@ -29,14 +29,21 @@ func (s *Server) adminSetDLNA(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "DLNA is not available on this server.")
 		return
 	}
-	var in dlna.Settings
+	// enabled and library_ids are required: a client that leaves the list
+	// out must not untick every library by accident. [] unticks them all.
+	var in struct {
+		Enabled    *bool    `json:"enabled"`
+		Port       int      `json:"port"`
+		LibraryIDs *[]int64 `json:"library_ids"`
+	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.LibraryIDs == nil {
-		in.LibraryIDs = []int64{}
+	if in.Enabled == nil || in.LibraryIDs == nil || *in.LibraryIDs == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "enabled and library_ids are required; send [] to share no library.")
+		return
 	}
-	err := s.DLNA.Save(r.Context(), in)
+	err := s.DLNA.Save(r.Context(), dlna.Settings{Enabled: *in.Enabled, Port: in.Port, LibraryIDs: *in.LibraryIDs})
 	var bad *dlna.BadRequestError
 	var unavailable *dlna.UnavailableError
 	switch {

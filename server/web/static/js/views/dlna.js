@@ -28,7 +28,10 @@ export async function dlnaTab(body) {
           kinds[l.kind] === l.name ? null : h("span", { class: "muted" }, ` (${kinds[l.kind] || l.kind})`)))
           : h("p", { class: "muted" }, "No libraries yet.")),
       h("div", { class: "when" }, h("label", { for: "dlna-port" }, "Port"), Object.assign(port, { id: "dlna-port" }),
-        h("span", { class: "muted" }, `TCP, ${st.default_port} by default. Discovery always uses UDP ${st.ssdp_port}, which DLNA fixes.`)),
+        h("span", { class: "muted dlna-port-note" }, st.configured_port
+          ? `TCP, set here (${st.default_port} by default). `
+          : `TCP, the default (dlna.port in vcrx.yaml). `,
+        `Discovery always uses UDP ${st.ssdp_port}, which DLNA fixes.`)),
       h("div", {}, h("button", { class: "btn btn-primary", type: "submit" }, "Save")));
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -44,8 +47,11 @@ export async function dlnaTab(body) {
         return;
       }
       try {
+        // A port is stored only when the admin picked one: an untouched or
+        // default port stays 0, which keeps following dlna.port in vcrx.yaml.
+        const keep = (n === st.port && !st.configured_port) || n === st.default_port;
         st = await api("/admin/dlna", { method: "PUT",
-          body: { enabled: enabled.checked, port: n, library_ids: ticks.filter((t) => t.box.checked).map((t) => t.l.id) } });
+          body: { enabled: enabled.checked, port: keep ? 0 : n, library_ids: ticks.filter((t) => t.box.checked).map((t) => t.l.id) } });
         saveError = "";
         toast(st.enabled ? "DLNA on" : "DLNA off");
       } catch (err) {
@@ -70,6 +76,12 @@ export async function dlnaTab(body) {
       form,
       h("dl", {},
         h("dt", {}, "Status"), h("dd", { class: "dlna-status" }, st.running ? `Running on port ${st.port}` : "Off"),
+        // Which network it picked, so a container bridge would show at once.
+        h("dt", {}, st.running ? "Home network" : "Would use"), h("dd", { class: "dlna-interfaces" },
+          st.interfaces.length
+            ? st.interfaces.map((i) => h("div", {}, h("code", {}, i.address), " on ", h("strong", {}, i.name),
+              h("span", { class: "muted" }, `, answering ${i.subnet}`)))
+            : (st.interfaces_error || "No home network interface found")),
         h("dt", {}, "Found at"), h("dd", {}, st.addresses.length ? st.addresses.map((a) => h("div", {}, h("code", {}, a.url), h("span", { class: "muted" }, ` (${a.interface})`))) : "Nowhere while it is off"))));
   };
   draw();

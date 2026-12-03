@@ -157,10 +157,25 @@ func clientAllowed(ifaces []Iface, a netip.Addr, allowLoopback bool) bool {
 	}
 	for _, f := range ifaces {
 		if f.Prefix.Contains(a) {
-			return true
+			// Never the subnet's own or broadcast address: a search
+			// "from" the broadcast address would be answered to every
+			// device on the LAN.
+			return a != f.Prefix.Masked().Addr() && a != broadcast(f.Prefix)
 		}
 	}
 	return false
+}
+
+// broadcast is an IPv4 prefix's last address.
+func broadcast(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().As4()
+	// Set every host bit, a byte at a time.
+	for i := range b {
+		if keep := p.Bits() - 8*i; keep < 8 {
+			b[i] |= 0xff >> max(keep, 0)
+		}
+	}
+	return netip.AddrFrom4(b)
 }
 
 // ifaceFor is the interface whose subnet holds a client, for the addresses

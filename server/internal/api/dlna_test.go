@@ -37,6 +37,10 @@ func TestAdminDLNASettings(t *testing.T) {
 		{"enabled": true, "port": 3750},
 		{"enabled": true, "port": 4000, "library_ids": []int64{424242}},
 		{"enabled": true, "port": 4000, "surprise": 1},
+		// library_ids must be given: leaving it out never unticks everything.
+		{"enabled": false, "port": 4000},
+		{"enabled": false, "port": 4000, "library_ids": nil},
+		{"port": 4000, "library_ids": []int64{movies}},
 	} {
 		if r := f.do("PUT", "/api/v1/admin/dlna", f.adminTok, body); r.code != http.StatusBadRequest {
 			t.Errorf("PUT %v: %d %s, want 400", body, r.code, r.body)
@@ -56,5 +60,15 @@ func TestAdminDLNASettings(t *testing.T) {
 	r.json(t, &st)
 	if r.code != 200 || st.Enabled || st.Port != 4000 || !st.Libraries[0].Shared || st.Libraries[1].Shared || st.Error != "" {
 		t.Fatalf("save while off: %d %s", r.code, r.body)
+	}
+	if st.ConfiguredPort != 4000 || len(st.Interfaces) != 0 || !strings.Contains(st.InterfacesError, "vcrx-test-none0") {
+		t.Fatalf("configured port and interfaces: %s", r.body)
+	}
+	// An explicit [] is fine: it unticks everything. Port 0 follows the default.
+	r = f.do("PUT", "/api/v1/admin/dlna", f.adminTok, map[string]any{"enabled": false, "port": 0, "library_ids": []int64{}})
+	st = dlna.Status{}
+	r.json(t, &st)
+	if r.code != 200 || st.Libraries[0].Shared || st.ConfiguredPort != 0 || st.Port != 3751 {
+		t.Fatalf("explicit []: %d %s", r.code, r.body)
 	}
 }

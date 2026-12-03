@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -86,16 +87,24 @@ type Service struct {
 	on       atomic.Bool
 	ifaces   atomic.Pointer[[]Iface]
 	updateID atomic.Uint32
-	subs     subscriptions
-	handler  http.Handler
+	// fp is a fingerprint of what the shared libraries hold; when it changes
+	// (a scan, a match, a new poster) SystemUpdateID moves on, so clients
+	// drop listings they cached. fpAt is when it was last taken.
+	fpMu    sync.Mutex
+	fp      string
+	fpAt    time.Time
+	subs    subscriptions
+	limit   *limiter // SSDP searches answered, per source and in all
+	handler http.Handler
 
 	// Test seams, set only by this package's tests.
-	pick          func() ([]Iface, error) // the home interfaces
-	allowLoopback bool
-	ssdpListen    string       // where the SSDP socket binds
-	joinGroup     bool         // join the multicast group on each interface
-	notifyTo      *net.UDPAddr // where NOTIFY goes
-	replyDelay    func(mx int) time.Duration
+	pick             func() ([]Iface, error) // the home interfaces
+	allowLoopback    bool
+	ssdpListen       string       // where the SSDP socket binds
+	joinGroup        bool         // join the multicast group on each interface
+	notifyTo         *net.UDPAddr // where NOTIFY goes
+	replyDelay       func(mx int) time.Duration
+	afterRefreshLoad func() // runs between refresh's read and its apply
 }
 
 type running struct {
@@ -116,6 +125,7 @@ func New(o Options) *Service {
 	s := &Service{opt: o, ssdpListen: "0.0.0.0:" + strconv.Itoa(SSDPPort), joinGroup: true,
 		notifyTo: ssdpGroup, replyDelay: randomDelay}
 	s.subs.m = map[string]time.Time{}
+	s.limit = newLimiter()
 	s.pick = func() ([]Iface, error) {
 		all, err := systemIfaces()
 		if err != nil {
@@ -166,12 +176,18 @@ func (s *Service) Start(ctx context.Context) error {
 // refresh re-applies the saved settings, which restarts DLNA only when the
 // home interfaces changed (or it failed before and may work now).
 func (s *Service) refresh(ctx context.Context) {
+	// The settings are read under the same lock Save holds while it applies
+	// and stores, so a save cannot land between this read and the apply
+	// and be undone by it.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	st, _, err := load(ctx, s.opt.DB)
 	if err != nil || !st.Enabled {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.afterRefreshLoad != nil {
+		s.afterRefreshLoad()
+	}
 	before := s.lastErr
 	if err := s.applyLocked(st); err != nil && err.Error() != before {
 		s.opt.Log.Warn("DLNA could not start", "err", err)
@@ -223,17 +239,16 @@ func (s *Service) Save(ctx context.Context, st Settings) error {
 	if err := s.validate(ctx, st); err != nil {
 		return err
 	}
-	old, _, err := load(ctx, s.opt.DB)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The settings to go back to are read under the lock, so they are the
+	// ones in force, not ones another save is about to replace.
+	old, id, err := load(ctx, s.opt.DB)
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.uuid == "" {
-		_, s.uuid, err = load(ctx, s.opt.DB)
-		if err != nil {
-			return err
-		}
+		s.uuid = id
 	}
 	if err := s.applyLocked(st); err != nil {
 		return err
@@ -277,20 +292,25 @@ func (s *Service) applyLocked(st Settings) (err error) {
 	if old != nil && old.port == port && sameIfaces(old.ifaces, ifaces) {
 		return nil
 	}
-	if old != nil && (old.port == port || !sameIfaces(old.ifaces, ifaces)) {
-		// The same port on new addresses, or new addresses altogether: the
-		// old sockets go first. If the new ones fail, DLNA is off.
+	if old != nil && old.port == port {
+		// The same port on new addresses: the old sockets must go first,
+		// since the addresses may overlap. If the new ones fail, DLNA is off.
 		s.stopLocked()
 		old = nil
 	}
+	// A new port is bound while the old one still serves, so a port that
+	// is taken leaves DLNA where it was.
+	stays := func(why string) error {
+		if old != nil {
+			return &UnavailableError{Msg: why + fmt.Sprintf(" DLNA stays on port %d.", old.port)}
+		}
+		return &UnavailableError{Msg: why + " DLNA is off."}
+	}
 	hs, err := s.listenHTTP(ifaces, port)
 	if err != nil {
-		if old != nil {
-			return &UnavailableError{Msg: fmt.Sprintf("Port %d could not be used (%v). DLNA stays on port %d.", port, unwrapSys(err), old.port)}
-		}
-		return &UnavailableError{Msg: fmt.Sprintf("Port %d could not be used (%v). DLNA is off.", port, unwrapSys(err))}
+		return stays(fmt.Sprintf("Port %d could not be used (%v).", port, unwrapSys(err)))
 	}
-	if old != nil {
+	if old != nil && sameIfaces(old.ifaces, ifaces) {
 		// A new port on the same interfaces: say goodbye at the old address,
 		// stop serving it, and announce the new one from the same SSDP socket.
 		old.ssdp.byebye()
@@ -300,16 +320,33 @@ func (s *Service) applyLocked(st Settings) (err error) {
 		old.ssdp.alive()
 		return nil
 	}
-	s.ifaces.Store(&ifaces)
 	d, err := s.listenSSDP(ifaces, port)
 	if err != nil {
 		_ = hs.Close()
-		return &UnavailableError{Msg: fmt.Sprintf("SSDP (UDP %d) could not start (%v). DLNA is off.", SSDPPort, unwrapSys(err))}
+		return stays(ssdpError(err))
 	}
+	if old != nil {
+		// New interfaces and a new port: the new sockets are up, so the old
+		// ones say goodbye and close.
+		old.ssdp.byebye()
+		old.ssdp.close()
+		_ = old.hs.Close()
+	}
+	s.ifaces.Store(&ifaces)
 	s.run = &running{port: port, ifaces: ifaces, hs: hs, ssdp: d}
 	s.on.Store(true)
 	d.start()
 	return nil
+}
+
+// ssdpError says why UDP 1900 could not be opened, plainly: most often it is
+// another media server on the host holding the port without sharing it.
+func ssdpError(err error) string {
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return fmt.Sprintf("Discovery (UDP %d) is held by another program on this host that does not share it, often another "+
+			"media server's DLNA (Plex, Jellyfin, minidlna). Turn its DLNA off or let it share the port.", SSDPPort)
+	}
+	return fmt.Sprintf("Discovery (UDP %d) could not start (%v).", SSDPPort, unwrapSys(err))
 }
 
 // stopLocked says ssdp:byebye and closes every DLNA socket.
@@ -376,18 +413,31 @@ type Address struct {
 	URL       string `json:"url"`
 }
 
+// Interface is one home network address DLNA is offered on.
+type Interface struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+	Subnet  string `json:"subnet"`
+}
+
 // Status is what Settings shows.
 type Status struct {
-	Enabled      bool      `json:"enabled"`
-	Running      bool      `json:"running"`
-	Port         int       `json:"port"`
-	DefaultPort  int       `json:"default_port"`
-	MainPort     int       `json:"main_port"`
-	SSDPPort     int       `json:"ssdp_port"`
-	FriendlyName string    `json:"friendly_name"`
-	Addresses    []Address `json:"addresses"`
-	Libraries    []Library `json:"libraries"`
-	Error        string    `json:"error,omitempty"`
+	Enabled bool `json:"enabled"`
+	Running bool `json:"running"`
+	Port    int  `json:"port"`
+	// ConfiguredPort is the port saved in Settings; 0 follows the default.
+	ConfiguredPort int `json:"configured_port"`
+	// Interfaces are where DLNA runs, or would run if turned on now, so an
+	// admin can see it picked the home network and not a bridge.
+	Interfaces      []Interface `json:"interfaces"`
+	InterfacesError string      `json:"interfaces_error,omitempty"`
+	DefaultPort     int         `json:"default_port"`
+	MainPort        int         `json:"main_port"`
+	SSDPPort        int         `json:"ssdp_port"`
+	FriendlyName    string      `json:"friendly_name"`
+	Addresses       []Address   `json:"addresses"`
+	Libraries       []Library   `json:"libraries"`
+	Error           string      `json:"error,omitempty"`
 }
 
 // Status reports the saved settings and what is actually running.
@@ -400,11 +450,20 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	out := Status{Enabled: st.Enabled, Port: s.effectivePort(st.Port), DefaultPort: s.opt.DefaultPort, MainPort: s.opt.MainPort,
-		SSDPPort: SSDPPort, FriendlyName: s.opt.ServerName, Libraries: libs, Addresses: []Address{}}
+	out := Status{Enabled: st.Enabled, Port: s.effectivePort(st.Port), ConfiguredPort: st.Port, DefaultPort: s.opt.DefaultPort,
+		MainPort: s.opt.MainPort, SSDPPort: SSDPPort, FriendlyName: s.opt.ServerName, Libraries: libs, Addresses: []Address{}, Interfaces: []Interface{}}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out.Error = s.lastErr
+	ifaces := []Iface(nil)
+	if s.run != nil {
+		ifaces = s.run.ifaces
+	} else if ifaces, err = s.pick(); err != nil {
+		out.InterfacesError = err.Error()
+	}
+	for _, f := range ifaces {
+		out.Interfaces = append(out.Interfaces, Interface{Name: f.Name, Address: f.Addr.String(), Subnet: f.Prefix.String()})
+	}
 	if s.run != nil {
 		out.Running = true
 		out.Port = s.run.port
@@ -414,4 +473,54 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 		}
 	}
 	return out, nil
+}
+
+// fpTTL is how long a fingerprint is trusted before a Browse takes it again.
+const fpTTL = 10 * time.Second
+
+// Changed tells DLNA the libraries changed (a scan finished), so the next
+// Browse takes a fresh fingerprint rather than waiting for fpTTL.
+func (s *Service) Changed() {
+	s.fpMu.Lock()
+	s.fpAt = time.Time{}
+	s.fpMu.Unlock()
+}
+
+// systemUpdateID is ContentDirectory's SystemUpdateID: it moves on when the
+// settings change and when what the shared libraries hold changes.
+func (s *Service) systemUpdateID(ctx context.Context) uint32 {
+	s.fpMu.Lock()
+	defer s.fpMu.Unlock()
+	if time.Since(s.fpAt) < fpTTL {
+		return s.updateID.Load()
+	}
+	fp, err := fingerprint(ctx, s.opt.DB)
+	if err != nil {
+		s.opt.Log.Warn("DLNA: library fingerprint", "err", err)
+		return s.updateID.Load()
+	}
+	if s.fp != "" && fp != s.fp {
+		s.updateID.Add(1)
+	}
+	s.fp, s.fpAt = fp, time.Now()
+	return s.updateID.Load()
+}
+
+// fingerprint sums up the shared libraries: which they are, and for each
+// table Browse reads, its row count, live rows and newest change. A scan that
+// adds, removes or changes a title moves at least one of them.
+func fingerprint(ctx context.Context, db *sql.DB) (string, error) {
+	const shared = `(SELECT library_id FROM dlna_libraries)`
+	part := func(table string) string {
+		return `(SELECT COUNT(*) || ',' || IFNULL(SUM(missing_since IS NULL), 0) || ',' || IFNULL(MAX(updated_at), 0) FROM ` +
+			table + ` WHERE library_id IN ` + shared + `)`
+	}
+	q := `SELECT IFNULL((SELECT group_concat(library_id) FROM (SELECT library_id FROM dlna_libraries ORDER BY library_id)), '')`
+	for _, t := range []string{"items", "media_versions", "music_artists", "music_albums", "music_tracks", "audiobook_books", "audiobook_files"} {
+		q += ` || '|' || ` + part(t)
+	}
+	q += ` || '|' || IFNULL((SELECT MAX(a.updated_at) FROM artwork a JOIN items i ON i.id = a.item_id WHERE i.library_id IN ` + shared + `), 0)`
+	var fp string
+	err := db.QueryRowContext(ctx, q).Scan(&fp)
+	return fp, err
 }
