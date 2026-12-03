@@ -90,6 +90,26 @@ class PodcastSubscribingTest {
     }
 
     @Test
+    fun aShowUnsubscribedElsewhereCanBeSubscribedAgain() = runTest {
+        val server = SlowServer()
+        val subs = owner(server)
+        subs.start("f", "Harbor Laughs")
+        subs.start("g", "Late Static")
+        server.answer("f", 7)
+        server.answer("g", 8)
+        advanceUntilIdle()
+        assertFalse(subs.start("f", "Harbor Laughs"))
+        // Unsubscribed from Harbor Laughs' show page.
+        subs.forget(7)
+        assertEquals("only that show is forgotten", mapOf("g" to 8L), subs.state.value.done)
+        server.answers.remove("f")
+        assertTrue("Subscribe is offered again", subs.start("f", "Harbor Laughs"))
+        server.answer("f", 12)
+        advanceUntilIdle()
+        assertEquals(mapOf("f" to 12L, "g" to 8L), subs.state.value.done)
+    }
+
+    @Test
     fun aBlankFeedNeverStarts() = runTest {
         val server = SlowServer()
         assertFalse(owner(server).start("", "No feed"))

@@ -69,6 +69,17 @@ class PodcastSubscribing(
         return true
     }
 
+    /**
+     * Forgets the show [podcastId], unsubscribed from elsewhere (its show page): every feed
+     * subscribed here as that show offers Subscribe again, with no old error showing.
+     */
+    fun forget(podcastId: Long) {
+        mutable.update { s ->
+            val feeds = s.done.filterValues { it == podcastId }.keys
+            s.copy(done = s.done - feeds, errors = s.errors - feeds)
+        }
+    }
+
     /** Forgets everything: the session ended or changed. Subscriptions still running answer into nothing. */
     fun reset() {
         session.incrementAndGet()

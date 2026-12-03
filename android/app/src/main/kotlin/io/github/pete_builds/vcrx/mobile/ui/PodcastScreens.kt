@@ -567,6 +567,8 @@ fun ShowScreen(podcastId: Long, remote: MusicRemote?, onPlaying: () -> Unit, onG
                         scope.launch {
                             try {
                                 graph.api.podcastUnsubscribe(p.id)
+                                // Popular cards and search results stop showing it as Subscribed.
+                                graph.podcastSubscribing.forget(p.id)
                                 onGone()
                             } catch (e: ApiException) {
                                 error = e.message
