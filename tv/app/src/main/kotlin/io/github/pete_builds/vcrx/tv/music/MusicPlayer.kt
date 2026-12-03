@@ -20,7 +20,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.pete_builds.vcrx.tv.AppGraph
 import io.github.pete_builds.vcrx.tv.caps.CapabilityProbe
 import io.github.pete_builds.vcrx.tv.dlna.DlnaEntry
-import io.github.pete_builds.vcrx.tv.dlna.DlnaRoutingDataSource
+import io.github.pete_builds.vcrx.tv.dlna.DlnaMediaSourceFactory
 import io.github.pete_builds.vcrx.tv.dlna.DlnaUri
 import io.github.pete_builds.vcrx.tv.net.ApiException
 import io.github.pete_builds.vcrx.tv.net.Capabilities
@@ -245,13 +245,18 @@ class MusicPlayer private constructor(private val context: Context, private val 
 
     private fun ensurePlayer(): ExoPlayer = player ?: run {
         val http = OkHttpDataSource.Factory(graph.httpClient)
-        // Home network files go through the DLNA client (no VCRX sign-in or headers).
-        val sources = DlnaRoutingDataSource.Factory(listens.dataSource(DefaultDataSource.Factory(context, http)), OkHttpDataSource.Factory(graph.dlnaHttp))
         val renderers = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
         ExoPlayer.Builder(context, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(sources, DefaultExtractorsFactory()))
+            // Home network files play as single files through the DLNA client only
+            // (no VCRX sign-in or headers, no playlists); everything else as before.
+            .setMediaSourceFactory(
+                DlnaMediaSourceFactory(
+                    DefaultMediaSourceFactory(listens.dataSource(DefaultDataSource.Factory(context, http)), DefaultExtractorsFactory()),
+                    graph.dlnaHttp,
+                ),
+            )
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .build()

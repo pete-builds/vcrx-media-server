@@ -76,7 +76,7 @@ class DlnaClient(
 
     companion object {
         const val MAX_DESCRIPTION = 256L * 1024
-        const val MAX_BROWSE = 4L * 1024 * 1024
+        const val MAX_BROWSE = 1L * 1024 * 1024
 
         /** Artwork and icons: a device that sends more than this for one picture is refused. */
         const val MAX_IMAGE = 8L * 1024 * 1024

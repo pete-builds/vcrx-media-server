@@ -21,6 +21,8 @@ class HomeNetworkQueueTest {
             song(2, seekable = false),
             DlnaEntry.Media("x", "No address", DlnaKind.Audio, null),
             song(3),
+            // A playlist is never queued: it would hand the player more addresses.
+            DlnaEntry.Media("p", "Playlist", DlnaKind.Audio, "http://192.168.1.20:8200/MediaItems/radio.m3u8"),
         )
         val (tracks, at) = HomeNetworkQueue.tracks(folder, folder[3] as DlnaEntry.Media)
         assertEquals(listOf("Song 1", "Song 2", "Song 3"), tracks.map { it.title })

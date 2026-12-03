@@ -85,6 +85,11 @@ class DeviceDescriptionTest {
         assertNull(DeviceDescription.parse("<other/>", location))
         assertFalse(DeviceDescription.isContentDirectory("urn:schemas-upnp-org:service:ContentDirectory:x"))
         assertTrue(DeviceDescription.isContentDirectory("urn:schemas-upnp-org:service:ContentDirectory:2"))
+        // Digits from other scripts parse as numbers but cannot go in SOAPACTION.
+        assertFalse(DeviceDescription.isContentDirectory("urn:schemas-upnp-org:service:ContentDirectory:\u0661"))
+        assertFalse(DeviceDescription.isContentDirectory("urn:schemas-upnp-org:service:ContentDirectory:"))
+        assertFalse(DeviceDescription.isContentDirectory("urn:schemas-upnp-org:service:ContentDirectory:99999999999"))
+        assertNull(DeviceDescription.parse(desc(nas.replace("ContentDirectory:1", "ContentDirectory:\u0661")), location))
     }
 
     @Test

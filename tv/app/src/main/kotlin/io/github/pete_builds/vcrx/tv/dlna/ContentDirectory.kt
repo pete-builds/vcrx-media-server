@@ -12,6 +12,9 @@ sealed interface DlnaEntry {
     val id: String
     val title: String
 
+    /** The row's key in a list: prefixed, so no object id can clash with a list's own items ("more"). */
+    val key: String get() = "o:$id"
+
     data class Folder(override val id: String, override val title: String, val childCount: Int? = null) : DlnaEntry
 
     data class Media(
@@ -125,6 +128,8 @@ object Didl {
             val info = r.attr("protocolInfo")?.let(ProtocolInfo::parse)
             if (info != null && info.protocol != "http-get") return@mapNotNull null
             val url = resolve(r.textContent?.trim().orEmpty(), base, allow) ?: return@mapNotNull null
+            // A playlist (HLS, DASH) would hand the player more addresses: never offered.
+            if (DlnaUri.isManifest(url.toString(), info?.mime)) return@mapNotNull null
             Res(url, info, r.attr("duration")?.let(::durationMs))
         }
         val kind = classKind ?: kindOfMime(resources.firstOrNull()?.info?.mime)

@@ -1,5 +1,6 @@
 package io.github.pete_builds.vcrx.mobile.dlna
 
+import java.net.NetworkInterface
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -12,7 +13,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * or link-local (169.254/16), IPv6 unique local (fc00::/7) or link-local
  * (fe80::/10). Never a name, which would need a DNS lookup that could answer
  * with anything; never loopback, which would reach services on this device;
- * never a public address. Copied, unchanged but for the package, in the TV
+ * never a public address, and never one of this device's own addresses
+ * (a hostile server could otherwise point the player at a service on the
+ * phone or TV through its LAN address). Copied, unchanged but for the package, in the TV
  * app (tv/.../dlna) and the phone app (android/.../dlna).
  */
 object LanHosts {
@@ -23,9 +26,32 @@ object LanHosts {
         return parsed.takeIf(::allowed)
     }
 
-    /** Whether the app may follow [url]: plain http, no user name or password, a LAN address. */
+    /** Whether the app may follow [url]: plain http, no user name or password, a LAN address that is not this device's. */
     fun allowed(url: HttpUrl): Boolean =
-        url.scheme == "http" && url.username.isEmpty() && url.password.isEmpty() && isLanAddress(url.host)
+        url.scheme == "http" && url.username.isEmpty() && url.password.isEmpty() && isLanAddress(url.host) && !isOwnAddress(url.host)
+
+    /** This device's own addresses, read from its network interfaces; a test may replace it. */
+    @Volatile
+    var ownAddresses: () -> Set<String> = ::interfaceAddresses
+
+    fun isOwnAddress(host: String): Boolean = ownAddresses().any { Ssdp.sameHost(host, it) }
+
+    @Volatile
+    private var cached: Pair<Long, Set<String>>? = null
+
+    /** Every address on this device's interfaces, read again at most every 30 seconds. */
+    fun interfaceAddresses(): Set<String> {
+        val now = System.currentTimeMillis()
+        cached?.let { (at, set) -> if (now - at < 30_000) return set }
+        val set = runCatching {
+            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .flatMap { it.inetAddresses.toList() }
+                .mapNotNull { it.hostAddress?.substringBefore('%') }
+                .toSet()
+        }.getOrDefault(emptySet())
+        cached = now to set
+        return set
+    }
 
     /**
      * True for an IP address literal on a private LAN. Parsed by hand, byte by

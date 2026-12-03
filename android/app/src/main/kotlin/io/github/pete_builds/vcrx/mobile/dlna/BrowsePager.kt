@@ -23,19 +23,31 @@ class BrowsePager(
 
     /**
      * Loads the next page; false when there was none. A page that brings no
-     * new row (all repeats, or all left out) is followed by the next one at
-     * once, so the list never waits on a page that changed nothing; paging's
-     * own limits still end it. A failure throws and leaves the rows as they were.
+     * new row (all repeats) is followed by the next one at once, so the list
+     * never waits on a page that changed nothing; after [MAX_EMPTY_PAGES] of
+     * those in a row the folder is taken as complete, so a server repeating
+     * itself costs a few requests, not a hundred. A failure throws and leaves
+     * the rows as they were.
      */
     suspend fun loadMore(): Boolean {
         if (next == null) return false
-        do {
+        var empty = 0
+        while (true) {
             val start = next ?: break
             val page = fetch(start, pageSize)
             val fresh = page.entries.filter { seen.add(it.id) }
             entries = entries + fresh
             next = BrowsePaging.next(start, pageSize, page)
-        } while (fresh.isEmpty())
+            if (fresh.isNotEmpty()) break
+            if (++empty >= MAX_EMPTY_PAGES) {
+                next = null
+                break
+            }
+        }
         return true
+    }
+
+    companion object {
+        const val MAX_EMPTY_PAGES = 3
     }
 }

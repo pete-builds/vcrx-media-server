@@ -26,7 +26,7 @@ object HomeNetworkQueue {
             at = 0
         }
         val tracks = songs.mapIndexedNotNull { i, s ->
-            val marked = s.url?.let(DlnaUri::wrap) ?: return@mapIndexedNotNull null
+            val marked = s.url?.let { DlnaUri.wrap(it, s.mimeType) } ?: return@mapIndexedNotNull null
             MusicTrack(
                 id = trackId(i),
                 title = s.title,

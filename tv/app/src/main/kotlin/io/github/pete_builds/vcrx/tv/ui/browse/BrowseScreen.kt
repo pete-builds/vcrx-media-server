@@ -72,6 +72,7 @@ import io.github.pete_builds.vcrx.tv.ui.theme.Surfaces
 import io.github.pete_builds.vcrx.tv.ui.theme.White
 import io.github.pete_builds.vcrx.tv.ui.audiobooks.AudiobookSection
 import io.github.pete_builds.vcrx.tv.ui.dlna.DlnaSection
+import io.github.pete_builds.vcrx.tv.dlna.HomeNetworkAccess
 import io.github.pete_builds.vcrx.tv.ui.music.MusicSection
 import io.github.pete_builds.vcrx.tv.ui.lma.LmaSection
 import io.github.pete_builds.vcrx.tv.ui.podcasts.PodcastsSection
@@ -126,9 +127,9 @@ class BrowseViewModel(private val graph: AppGraph) : ViewModel() {
         private set
 
     /**
-     * Home network (other DLNA media servers) in the rail: for an account or a
-     * profile once the server has said who this is; an invited device is a
-     * guest of VCRX only.
+     * Home network (other DLNA media servers) in the rail: for an account or an
+     * adult profile once the server has said who this is; never a kid profile
+     * or an invited device ([HomeNetworkAccess]).
      */
     var homeNetwork by mutableStateOf(false)
         private set
@@ -145,7 +146,17 @@ class BrowseViewModel(private val graph: AppGraph) : ViewModel() {
             liveTv = me?.liveTv ?: false
             podcasts = me?.podcasts ?: false
             liveMusic = me?.liveMusicArchive ?: false
-            homeNetwork = me != null && me.kind != "token"
+            // Unknown (no answer, or the profile list unreadable) is no: see HomeNetworkAccess.
+            val kid = if (me == null) {
+                null
+            } else {
+                try {
+                    graph.api.profiles().let { r -> HomeNetworkAccess.kidOf(r.profiles.associate { it.id to it.kid }, r.currentId, me.id) }
+                } catch (_: ApiException) {
+                    null
+                }
+            }
+            homeNetwork = HomeNetworkAccess.allowed(me != null, me?.kind == "token", kid)
         }
     }
 

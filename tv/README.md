@@ -151,7 +151,7 @@ Pressing Home during playback ends the session and saves the position. The final
 
 ## Home network (other DLNA servers)
 
-Home network, under More in the rail, lists the other DLNA media servers on the network (a NAS, for example) and browses them with the D-pad: a folder opens below, a video plays full screen in the usual player with its own audio and subtitle tracks, and a song plays the folder's songs from there on Now Playing. It plays straight from that server, never through VCRX, so it keeps no watch state or Activity, and seeking works where that server answers byte ranges. VCRX's own DLNA server is left out when it is the server this TV is signed in to. The client is `dlna/` (the phone has a copy); its address rules and limits are in [SECURITY-AND-PRIVACY.md](../docs/SECURITY-AND-PRIVACY.md). Not shown on an invited device.
+Home network, under More in the rail, lists the other DLNA media servers on the network (a NAS, for example) and browses them with the D-pad: a folder opens below, a video plays full screen in the usual player with its own audio and subtitle tracks, and a song plays the folder's songs from there on Now Playing. It plays straight from that server, never through VCRX, so it keeps no watch state or Activity, and seeking works where that server answers byte ranges. VCRX's own DLNA server is left out when it is the server this TV is signed in to. The client is `dlna/` (the phone has a copy); its address rules and limits are in [SECURITY-AND-PRIVACY.md](../docs/SECURITY-AND-PRIVACY.md). Not shown on a kid profile or an invited device.
 
 ## Files the TV cannot play directly
 

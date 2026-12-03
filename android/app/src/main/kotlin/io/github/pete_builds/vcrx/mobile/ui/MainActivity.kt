@@ -61,6 +61,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import io.github.pete_builds.vcrx.mobile.R
 import io.github.pete_builds.vcrx.mobile.auto.Features
+import io.github.pete_builds.vcrx.mobile.dlna.HomeNetworkAccess
 import io.github.pete_builds.vcrx.mobile.graph
 
 class MainActivity : ComponentActivity() {
@@ -135,6 +136,7 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
     val me by graph.me.collectAsState()
     val online by graph.online.collectAsState()
     val libraries by graph.libraries.collectAsState()
+    val kid by graph.profileKid.collectAsState()
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route
     val signedIn = route != null && route !in Routes.AUTH
@@ -176,8 +178,9 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
         if (me?.liveTv == true && online) add(Tab(Routes.IPTV, "IPTV") { painterResource(R.drawable.ic_iptv) })
         // The Live Music Archive streams from archive.org through the server: online only, and never for an invited device (/me says so).
         if (me?.liveMusicArchive == true && online) add(Tab(Routes.LIVE_MUSIC, "Live Music") { painterResource(R.drawable.ic_live_music) })
-        // Other media servers on the home network (DLNA), for accounts and profiles; an invited device is a guest of VCRX only.
-        if (!graph.tokens.isInvitedDevice) add(Tab(Routes.HOME_NETWORK, "Home network") { painterResource(R.drawable.ic_home_network) })
+        // Other media servers on the home network (DLNA): accounts and adult profiles, online, once the server
+        // has said who this is (HomeNetworkAccess); never a kid profile or an invited device.
+        if (HomeNetworkAccess.allowed(online && me != null, graph.tokens.isInvitedDevice || me?.kind == "token", kid)) add(Tab(Routes.HOME_NETWORK, "Home network") { painterResource(R.drawable.ic_home_network) })
         add(Tab(Routes.DOWNLOADS, "Downloads") { painterResource(R.drawable.ic_download) })
     }
     val topLevel = tabs.any { it.route == route }

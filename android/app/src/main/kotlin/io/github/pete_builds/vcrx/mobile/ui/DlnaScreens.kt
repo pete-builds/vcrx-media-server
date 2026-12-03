@@ -170,7 +170,7 @@ fun DlnaFolderScreen(udn: String, objectId: String, title: String, remote: Music
             }
             model.entries.isEmpty() && model.complete -> Message("This folder is empty.")
             else -> LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
-                items(model.entries, key = { it.id }) { e ->
+                items(model.entries, key = { it.key }) { e ->
                     when (e) {
                         is DlnaEntry.Folder -> EntryRow(e.title, e.childCount?.let { "$it items" }, R.drawable.ic_library, null) { onFolder(device, e) }
                         is DlnaEntry.Media -> {

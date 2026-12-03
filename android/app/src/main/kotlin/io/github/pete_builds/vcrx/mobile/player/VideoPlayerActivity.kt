@@ -65,12 +65,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import io.github.pete_builds.vcrx.mobile.AppGraph
 import io.github.pete_builds.vcrx.mobile.R
-import io.github.pete_builds.vcrx.mobile.dlna.DlnaRoutingDataSource
+import io.github.pete_builds.vcrx.mobile.dlna.DlnaMediaSourceFactory
 import io.github.pete_builds.vcrx.mobile.dlna.DlnaUri
 import io.github.pete_builds.vcrx.mobile.graph
 import io.github.pete_builds.vcrx.mobile.net.ApiException
@@ -137,8 +136,8 @@ class VideoPlayerActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
         }
         player = ExoPlayer.Builder(this)
-            // A file from a media server on the home network goes through the DLNA client.
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DlnaRoutingDataSource.Factory(app.downloads.dataSourceFactory, OkHttpDataSource.Factory(app.dlnaHttp))))
+            // A file from a media server on the home network plays as a single file through the DLNA client only.
+            .setMediaSourceFactory(DlnaMediaSourceFactory(DefaultMediaSourceFactory(app.downloads.dataSourceFactory), app.dlnaHttp))
             .setHandleAudioBecomingNoisy(true)
             // Takes audio focus, so music playing in the background pauses for the film.
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
@@ -256,7 +255,7 @@ class VideoPlayerActivity : ComponentActivity() {
      * seeks by byte ranges where that server allows them.
      */
     private fun startDlna(url: String, mimeType: String?) {
-        val marked = DlnaUri.wrap(url) ?: run {
+        val marked = DlnaUri.wrap(url, mimeType) ?: run {
             error = "This file is not on the home network."
             return
         }

@@ -79,7 +79,10 @@ object DeviceDescription {
     fun isContentDirectory(type: String): Boolean {
         val prefix = "urn:schemas-upnp-org:service:ContentDirectory:"
         if (!type.startsWith(prefix)) return false
-        val v = type.removePrefix(prefix).toIntOrNull() ?: return false
+        val digits = type.removePrefix(prefix)
+        // ASCII digits only: toIntOrNull also reads other scripts' digits, which SOAPACTION cannot carry.
+        if (digits.isEmpty() || digits.length > 4 || !digits.all { it in '0'..'9' }) return false
+        val v = digits.toInt()
         return v >= 1
     }
 

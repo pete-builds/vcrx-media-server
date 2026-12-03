@@ -33,7 +33,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.pete_builds.vcrx.tv.caps.CapabilityPolicy
 import io.github.pete_builds.vcrx.tv.caps.CapabilityProbe
-import io.github.pete_builds.vcrx.tv.dlna.DlnaRoutingDataSource
+import io.github.pete_builds.vcrx.tv.dlna.DlnaMediaSourceFactory
 import io.github.pete_builds.vcrx.tv.dlna.DlnaUri
 import io.github.pete_builds.vcrx.tv.graph
 import io.github.pete_builds.vcrx.tv.net.ApiException
@@ -230,10 +230,8 @@ class PlaybackController(
 
     init {
         val http = OkHttpDataSource.Factory(graph.httpClient)
-        // A home network file goes through the DLNA client (no VCRX sign-in or headers).
-        val sources = DlnaRoutingDataSource.Factory(DefaultDataSource.Factory(activity, http), OkHttpDataSource.Factory(graph.dlnaHttp))
         val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
-        progressive = ProgressiveMediaSource.Factory(sources, extractors)
+        progressive = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(activity, http), extractors)
         val passthrough = prefs.audio.passthrough
         val renderers = object : DefaultRenderersFactory(activity) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink? =
@@ -249,7 +247,9 @@ class PlaybackController(
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
         player = ExoPlayer.Builder(activity, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(sources, extractors, subtitleDelay))
+            // A home network file plays as a single file through the DLNA client only
+            // (no VCRX sign-in or headers, no playlists).
+            .setMediaSourceFactory(DlnaMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(activity, http), extractors, subtitleDelay), graph.dlnaHttp, extractors))
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
                 true,
@@ -412,7 +412,7 @@ class PlaybackController(
         resetSubtitles()
         timeline = directTimeline()
         streamLabel = null
-        val marked = DlnaUri.wrap(video.url)
+        val marked = DlnaUri.wrap(video.url, video.mimeType)
         if (marked == null) {
             phase = Phase.Failed("This file is not on the home network.", false)
             return

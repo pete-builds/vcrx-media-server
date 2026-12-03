@@ -214,7 +214,7 @@ fun DlnaFolderScreen(udn: String, objectId: String, title: String) {
             else -> {
                 val focusId = vm.lastId?.takeIf { id -> vm.entries.any { it.id == id } } ?: vm.entries.first().id
                 LazyColumn(state = list, contentPadding = PaddingValues(top = 8.dp, bottom = 48.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    items(vm.entries, key = { it.id }) { e ->
+                    items(vm.entries, key = { it.key }) { e ->
                         val modifier = Modifier.width(760.dp).then(if (e.id == focusId) Modifier.focusRequester(target) else Modifier)
                         when (e) {
                             is DlnaEntry.Folder -> EntryRow(graph, e.title, e.childCount?.let { "$it items" }, AppIcons.Movie, null, modifier) {

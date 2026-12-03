@@ -15,6 +15,7 @@ import io.github.pete_builds.vcrx.mobile.data.SettingsStore
 import io.github.pete_builds.vcrx.mobile.data.TokenStore
 import io.github.pete_builds.vcrx.mobile.dlna.DlnaClient
 import io.github.pete_builds.vcrx.mobile.dlna.DlnaHome
+import io.github.pete_builds.vcrx.mobile.dlna.HomeNetworkAccess
 import io.github.pete_builds.vcrx.mobile.music.PodcastSubscribing
 import io.github.pete_builds.vcrx.mobile.net.ApiException
 import io.github.pete_builds.vcrx.mobile.net.ApiJson
@@ -115,6 +116,18 @@ class AppGraph(private val context: Context) {
     /** Who this session is, kept on disk so an offline start still knows. */
     val me: StateFlow<User?> = meState.asStateFlow()
 
+    private val kidState = MutableStateFlow<Boolean?>(null)
+
+    /** Whether this session's profile is a kid's, from GET /profiles; null until the server has said (Home network stays hidden). */
+    val profileKid: StateFlow<Boolean?> = kidState.asStateFlow()
+
+    /** Home network (other DLNA servers) for this session: see [HomeNetworkAccess]. Hidden offline and while unknown. */
+    fun homeNetworkAllowed(): Boolean = HomeNetworkAccess.allowed(
+        known = online.value && me.value != null,
+        invited = tokens.isInvitedDevice || me.value?.kind == "token",
+        kid = kidState.value,
+    )
+
     private val libraryState = MutableStateFlow(prefs.cachedLibraries())
     val libraries: StateFlow<List<Library>> = libraryState.asStateFlow()
 
@@ -148,6 +161,8 @@ class AppGraph(private val context: Context) {
             meState.value = user
             prefs.saveMe(user)
             onlineState.value = true
+            kidState.value = runCatching { api.profiles() }.getOrNull()
+                ?.let { r -> HomeNetworkAccess.kidOf(r.profiles.associate { it.id to it.kid }, r.currentId, user.id) }
             runCatching { api.libraries() }.getOrNull()?.let {
                 libraryState.value = it
                 prefs.saveLibraries(it)
@@ -167,6 +182,7 @@ class AppGraph(private val context: Context) {
     fun setSignedIn(user: User) {
         // A new session, maybe another person or server: nothing from the last one carries over.
         podcastSubscribing.reset()
+        kidState.value = null
         meState.value = user
         prefs.saveMe(user)
         onlineState.value = true
@@ -175,6 +191,7 @@ class AppGraph(private val context: Context) {
 
     fun forgetSession() {
         podcastSubscribing.reset()
+        kidState.value = null
         meState.value = null
         prefs.saveMe(null)
     }

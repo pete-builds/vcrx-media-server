@@ -25,4 +25,35 @@ class DlnaUriTest {
         assertFalse(DlnaUri.isMarked("http://192.168.1.20:3750/api/v1/versions/3/file"))
         assertNull(DlnaUri.unwrap("http://192.168.1.20:3750/x"))
     }
+
+    @Test
+    fun everyMarkedAddressGoesTheDlnaWayAndOnlyThose() {
+        // The player builds a DLNA item as one progressive file on the DLNA-only source;
+        // a marked address never reaches the app's usual sources, even an invalid one.
+        assertEquals(DlnaUri.Route.Dlna, DlnaUri.route("dlna+http://192.168.1.20:8200/MediaItems/2.mkv"))
+        assertEquals(DlnaUri.Route.Dlna, DlnaUri.route("dlna+http://8.8.8.8/x"))
+        assertEquals(DlnaUri.Route.Dlna, DlnaUri.route("DLNA+file:///sdcard/x"))
+        assertEquals(DlnaUri.Route.Normal, DlnaUri.route("http://192.168.1.20:3750/api/v1/versions/3/file"))
+        assertEquals(DlnaUri.Route.Normal, DlnaUri.route("http://offline.invalid/download/x"))
+    }
+
+    @Test
+    fun playlistsAreRefusedForDlnaItems() {
+        for ((url, mime) in listOf(
+            "http://192.168.1.20:8200/media/film.m3u8" to null,
+            "http://192.168.1.20:8200/media/FILM.M3U8?x=1" to null,
+            "http://192.168.1.20:8200/media/list.m3u" to null,
+            "http://192.168.1.20:8200/media/film.mpd" to null,
+            "http://192.168.1.20:8200/media/film.ism/Manifest" to null,
+            "http://192.168.1.20:8200/stream?format=m3u8-aapl" to null,
+            "http://192.168.1.20:8200/stream" to "application/x-mpegURL",
+            "http://192.168.1.20:8200/stream" to "application/vnd.apple.mpegurl; charset=utf-8",
+            "http://192.168.1.20:8200/stream" to "application/dash+xml",
+        )) {
+            assertNull("$url $mime", DlnaUri.wrap(url, mime))
+        }
+        // Marked some other way, the DLNA source still refuses to open it.
+        assertNull(DlnaUri.target("dlna+http://192.168.1.20:8200/media/film.m3u8"))
+        assertEquals("dlna+http://192.168.1.20:8200/media/film.mkv", DlnaUri.wrap("http://192.168.1.20:8200/media/film.mkv", "video/x-matroska"))
+    }
 }

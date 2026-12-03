@@ -13,7 +13,6 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -27,8 +26,9 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.pete_builds.vcrx.mobile.AppGraph
-import io.github.pete_builds.vcrx.mobile.dlna.DlnaRoutingDataSource
+import io.github.pete_builds.vcrx.mobile.dlna.DlnaMediaSourceFactory
 import io.github.pete_builds.vcrx.mobile.dlna.DlnaUri
+import io.github.pete_builds.vcrx.mobile.dlna.HomeNetworkAccess
 import io.github.pete_builds.vcrx.mobile.graph
 import io.github.pete_builds.vcrx.mobile.music.BookSeek
 import io.github.pete_builds.vcrx.mobile.music.BookSpan
@@ -140,14 +140,13 @@ class PlaybackService : MediaLibraryService() {
         app = graph
         refreshStreamOnly()
         player = ExoPlayer.Builder(this)
-            // Files from other media servers on the home network go through the DLNA
-            // client (no VCRX sign-in or headers); everything else as before.
+            // Files from other media servers on the home network play as single files
+            // through the DLNA client only (no VCRX sign-in or headers, no playlists);
+            // everything else as before.
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(
-                    DlnaRoutingDataSource.Factory(
-                        app.downloads.readingFactory { trackListens.dataSource(bookListens.dataSource(it)) },
-                        OkHttpDataSource.Factory(app.dlnaHttp),
-                    ),
+                DlnaMediaSourceFactory(
+                    DefaultMediaSourceFactory(app.downloads.readingFactory { trackListens.dataSource(bookListens.dataSource(it)) }),
+                    app.dlnaHttp,
                 ),
             )
             .setAudioAttributes(attributes(AudioKind.Music), true)
@@ -551,7 +550,7 @@ class PlaybackService : MediaLibraryService() {
             endListen()
             closeUnplayed()
             refreshStreamOnly()
-            val r = dlnaQueue(mediaItems, startIndex) ?: resolve(idsFor(mediaItems), startIndex)
+            val r = dlnaQueue(controller, mediaItems, startIndex) ?: resolve(idsFor(mediaItems), startIndex)
             apply(r)
             val position = r.positionMs ?: if (r.index == startIndex) startPositionMs else C.TIME_UNSET
             MediaSession.MediaItemsWithStartPosition(r.items, r.index.coerceAtLeast(0), position)
@@ -562,7 +561,7 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> = scope.future {
-            (dlnaQueue(mediaItems, 0) ?: resolve(idsFor(mediaItems), 0)).items.toMutableList()
+            (dlnaQueue(controller, mediaItems, 0) ?: resolve(idsFor(mediaItems), 0)).items.toMutableList()
         }
     }
 
@@ -882,10 +881,18 @@ class PlaybackService : MediaLibraryService() {
      * still be a LAN address ([BrowseId.parse]), and the title, artist and
      * album come from the request. No listen opens in Activity and no place
      * is saved (they are not VCRX items), and no artwork is fetched for the
-     * notification. Null when [items] are not all such files.
+     * notification. Only the app's own screens may ask, and only while this
+     * session may have Home network ([HomeNetworkAccess.mayPlay]); Android
+     * Auto, another app, a kid profile or an invited device gets nothing.
+     * Null when [items] are not all such files.
      */
-    private fun dlnaQueue(items: List<MediaItem>, startIndex: Int): Resolved? {
+    private fun dlnaQueue(controller: MediaSession.ControllerInfo, items: List<MediaItem>, startIndex: Int): Resolved? {
         if (items.isEmpty()) return null
+        if (items.any { BrowseId.parse(it.mediaId) is BrowseId.DlnaTrack || it.mediaId.startsWith("dlna:") } &&
+            !HomeNetworkAccess.mayPlay(controller.packageName, packageName, app.homeNetworkAllowed())
+        ) {
+            return Resolved(emptyList(), 0)
+        }
         val urls = items.map { (BrowseId.parse(it.mediaId) as? BrowseId.DlnaTrack)?.url ?: return null }
         val queue = items.zip(urls).take(MAX_DLNA_QUEUE).map { (asked, url) ->
             val m = asked.mediaMetadata

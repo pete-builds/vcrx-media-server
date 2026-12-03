@@ -48,6 +48,21 @@ class LanHostsTest {
     }
 
     @Test
+    fun thisDevicesOwnAddressesAreRefused() {
+        val before = LanHosts.ownAddresses
+        try {
+            LanHosts.ownAddresses = { setOf("192.168.1.30", "fd00:0:0:0:0:0:0:7") }
+            assertNull(LanHosts.allowedUrl("http://192.168.1.30:8080/admin"))
+            assertNull(LanHosts.allowedUrl("http://[fd00::7]:8080/x"))
+            assertEquals("http://192.168.1.31/x", LanHosts.allowedUrl("http://192.168.1.31/x").toString())
+        } finally {
+            LanHosts.ownAddresses = before
+        }
+        // The real list is read from the interfaces, loopback among them.
+        assertTrue(LanHosts.interfaceAddresses().any { it == "127.0.0.1" || it == "0:0:0:0:0:0:0:1" })
+    }
+
+    @Test
     fun ipv6ParsesWithCompressionAndAnIpv4Tail() {
         val b = LanHosts.ipv6("fd00::192.168.1.5")!!
         assertEquals(listOf(0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 192, 168, 1, 5), b.toList())

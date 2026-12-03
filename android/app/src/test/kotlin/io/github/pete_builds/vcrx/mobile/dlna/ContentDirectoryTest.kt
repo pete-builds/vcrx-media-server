@@ -127,6 +127,27 @@ class ContentDirectoryTest {
     }
 
     @Test
+    fun playlistsAreNeverOffered() {
+        // HLS or DASH would hand the player further addresses, so such a res is dropped.
+        val hls = """<item id="h"><dc:title>H</dc:title><upnp:class>object.item.videoItem</upnp:class>""" +
+            """<res protocolInfo="http-get:*:application/vnd.apple.mpegurl:*">http://192.168.1.20/live/stream</res>""" +
+            """<res protocolInfo="http-get:*:video/mp2t:*">http://192.168.1.20/media/film.m3u8</res>""" +
+            """<res protocolInfo="http-get:*:application/dash+xml:*">http://192.168.1.20/media/film.mpd</res></item>"""
+        val m = ContentDirectory.parseResponse(response(didl(hls), "1", "1"), base).entries.single() as DlnaEntry.Media
+        assertNull(m.url)
+        assertFalse(m.playable)
+        // The same item with a plain file too plays that file.
+        val withFile = hls.replace("</item>", """<res protocolInfo="http-get:*:video/mp4:*">http://192.168.1.20/media/film.mp4</res></item>""")
+        assertEquals("http://192.168.1.20/media/film.mp4", (ContentDirectory.parseResponse(response(didl(withFile), "1", "1"), base).entries.single() as DlnaEntry.Media).url)
+    }
+
+    @Test
+    fun rowKeysCannotClashWithTheListsOwnItems() {
+        assertEquals("o:more", DlnaEntry.Folder("more", "More").key)
+        assertFalse(DlnaEntry.Media("more", "x", DlnaKind.Audio, null).key == "more")
+    }
+
+    @Test
     fun durations() {
         assertEquals(0L, Didl.durationMs("0:00:00"))
         assertEquals(3_723_400L, Didl.durationMs("1:02:03.4"))
@@ -171,7 +192,8 @@ class ContentDirectoryTest {
                 ContentDirectory.parseResponse(xml, base)
                 fail("parsed: $xml")
             } catch (e: DlnaException) {
-                assertTrue(e.message, e.message!!.contains("document type") || e.message!!.contains("parse"))
+                // The app's own check refuses it, not only the JVM's parser (whose switches Android lacks).
+                assertEquals("The device sent XML with a document type declaration, which is not allowed.", e.message)
             }
         }
         // Comments and CDATA are not declarations.
@@ -241,7 +263,7 @@ class ContentDirectoryTest {
 
     @Test
     fun pagesThatAddNothingAreSkippedNotWaitedOn() = runBlocking {
-        // The same two rows on every page, total unknown: one call reaches the end.
+        // The same two rows on every page, total unknown: a few repeats end the folder.
         var calls = 0
         val pager = BrowsePager({ _, count ->
             calls++
@@ -252,7 +274,7 @@ class ContentDirectoryTest {
         assertTrue(pager.loadMore())
         assertTrue(pager.complete)
         assertEquals(listOf("a", "b"), pager.entries.map { it.id })
-        assertEquals(BrowsePaging.MAX_ENTRIES / 2, calls)
+        assertEquals(1 + BrowsePager.MAX_EMPTY_PAGES, calls)
         assertFalse(pager.loadMore())
     }
 
