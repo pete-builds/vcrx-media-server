@@ -74,8 +74,10 @@ for (const el of els) {
 export const debug = { transitions: [], saves: [] };
 
 const listeners = new Set();
-// onChange calls fn after every change of track or play state. It returns
-// the function that stops the calls, for a view's cleanup.
+// onChange calls fn after every change of track or play state, and after
+// each place the server saved (debug.saves), so a page showing that place can
+// follow it after a pause. It returns the function that stops the calls, for
+// a view's cleanup.
 export function onChange(fn) {
   listeners.add(fn);
   return () => listeners.delete(fn);
@@ -319,7 +321,7 @@ function saveProgress(keepalive = false, finished) {
   const body = { position_s: Math.round(pos * 1000) / 1000 };
   if (finished) body.finished = true;
   api(`/audiobooks/books/${b.id}/progress`, { method: "PUT", keepalive, body })
-    .then((p) => { debug.saves.push({ book: b.id, position_s: p.position_s, finished: p.finished }); })
+    .then((p) => { debug.saves.push({ book: b.id, position_s: p.position_s, finished: p.finished }); changed(); })
     .catch(() => {});
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") saveProgress(true); });
@@ -333,7 +335,7 @@ function saveEpisode(b, keepalive, finished) {
     ? api(`/podcasts/episodes/${b.id}/played`, { method: "PUT", keepalive, body: { played: true } })
     : api(`/podcasts/episodes/${b.id}/progress`, { method: "PUT", keepalive,
       body: { position_seconds: Math.round(bookPos() * 1000) / 1000, duration_seconds: Math.round(measured * 1000) / 1000 } });
-  req.then((p) => { debug.saves.push({ episode: b.id, position_s: p.position_seconds, finished: p.played }); }).catch(() => {});
+  req.then((p) => { debug.saves.push({ episode: b.id, position_s: p.position_seconds, finished: p.played }); changed(); }).catch(() => {});
 }
 
 // setShuffle reorders what is left after the current track, or puts the queue

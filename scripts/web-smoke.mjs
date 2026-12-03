@@ -1441,7 +1441,11 @@ async function freshPage(s, path) {
 // shows, and Subscribed opens it; search marks what the person subscribes to,
 // and subscribing from the results never searches again; a show unsubscribed
 // on its page reads Subscribe again on return; Continue listening resumes an
-// episode from where it stopped. With podcasts.search off (the /me answer
+// episode from where it stopped, and after a pause from the newer place, and
+// drops it once played to the end. New episodes lists five, then All (Daily
+// Tide brings eight); Skip on first open saves a choice of none; a chart that
+// failed says so and Try again draws it; an empty one draws no row. With
+// podcasts.search off (the /me answer
 // rewritten in flight) the page has no search, no Popular and asks nothing of
 // the categories, charts or search routes.
 async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
@@ -1450,10 +1454,42 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
   const where = "podcast dashboard";
   console.log(where);
   ex.reset();
+  // Requests answered in flight: the handler set by intercept() takes each
+  // one paused; with none set, it goes on.
+  let paused = null;
+  onEvent(async (m) => {
+    if (m.method !== "Fetch.requestPaused") return;
+    try {
+      if (paused) await paused(m.params);
+      else await s("Fetch.continueRequest", { requestId: m.params.requestId });
+    } catch { /* the page went away */ }
+  });
+  const intercept = async (urlPattern, requestStage, handler) => {
+    paused = handler;
+    await s("Fetch.enable", { patterns: [{ urlPattern, requestStage }] });
+  };
+  const stopIntercepting = async () => {
+    await s("Fetch.disable");
+    paused = null;
+  };
+  const fulfill = (p, code, body, headers = [{ name: "Content-Type", value: "application/json" }]) => s("Fetch.fulfillRequest",
+    { requestId: p.requestId, responseCode: code, responseHeaders: headers, body: Buffer.from(JSON.stringify(body)).toString("base64") });
+  // rewrite answers a paused response with its own JSON, changed by fn.
+  const rewrite = (fn) => async (p) => {
+    const b = await s("Fetch.getResponseBody", { requestId: p.requestId });
+    const json = JSON.parse(b.base64Encoded ? Buffer.from(b.body, "base64").toString("utf8") : b.body);
+    await fulfill(p, p.responseStatusCode, fn(json, p), p.responseHeaders);
+  };
+  // Daily Tide: eight recent episodes, not in the directory (dev-feeds), so
+  // there are more new episodes than the dashboard lists before "All".
+  const daily = new URL("/directory/9004.xml", process.env.VCRX_SMOKE_FEED || `http://127.0.0.1:${Number(new URL(base).port) + 1000}/feed.xml`).href;
+  const extras = ["Tidewater Talk", "Night Ferry Confessions", "Daily Tide"];
   const unsubscribeExtras = `const { api } = await import("/js/api.js");
     for (const p of (await api("/podcasts")).podcasts)
-      if (p.title === "Tidewater Talk" || p.title === "Night Ferry Confessions") await api("/podcasts/shows/" + p.id, { method: "DELETE" });`;
+      if (${JSON.stringify(extras)}.includes(p.title)) await api("/podcasts/shows/" + p.id, { method: "DELETE" });`;
   const prep = await evaluate(`${unsubscribeExtras}
+    await api("/podcasts", { method: "POST", body: { url: ${JSON.stringify(daily)} } });
+    const newTotal = (await api("/podcasts/new?limit=50")).episodes.length;
     const me = await api("/me");
     const harbor = (await api("/podcasts")).podcasts.find((p) => p.title === "Harbor Radio Hour");
     let ep = null;
@@ -1464,7 +1500,7 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
       ep = eps[0];
       await api("/podcasts/episodes/" + ep.id + "/progress", { method: "PUT", body: { position_seconds: 5 } });
     }
-    return { search: !!me.podcast_search, harbor: harbor ? harbor.id : null, ep: ep ? ep.id : null,
+    return { search: !!me.podcast_search, harbor: harbor ? harbor.id : null, ep: ep ? ep.id : null, newTotal,
       chosen: (await api("/podcasts/categories")).chosen };`);
   if (!prep.search) {
     fail(where, "podcasts.search is off on the dev server (scripts/dev-server.sh turns it on)");
@@ -1483,14 +1519,49 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
       picker: !!document.querySelector(".podcast-categories"),
       cont: [...document.querySelectorAll('[data-row="continue"] .podcast-continue')].map((b) => b.dataset.episode),
       left: (document.querySelector('[data-row="continue"] .podcast-continue .faint') || {}).textContent || "",
-      newCount: document.querySelectorAll('[data-row="new"] .episode').length };`);
+      newCount: document.querySelectorAll('[data-row="new"] .episode').length,
+      allNew: (document.querySelector('[data-row="new"] .podcast-all-new') || {}).textContent || "" };`);
   if (first.order.some((i) => i < 0) || first.order.some((i, n) => n && i < first.order[n - 1])) {
     fail(where, `sections missing or out of order (search, continue, new, shows, popular): ${JSON.stringify(first.order)}`);
   }
   if (!prep.chosen && !first.picker) fail(where, "the category picker did not show on first open");
   if (!first.cont.includes(String(prep.ep))) fail(where, `Continue listening lists ${JSON.stringify(first.cont)}, not episode ${prep.ep}`);
   if (!/left$/.test(first.left)) fail(where, `a Continue listening card says "${first.left}", not the time left`);
-  if (first.newCount > 5) fail(where, `New episodes lists ${first.newCount} before All new episodes`);
+  if (prep.newTotal <= 5) fail(where, `the server has ${prep.newTotal} new episodes; Daily Tide (dev-feeds) should bring more than five`);
+  if (first.newCount !== Math.min(5, prep.newTotal)) fail(where, `New episodes lists ${first.newCount} before All new episodes, not the first five`);
+  if (first.allNew !== `All ${prep.newTotal} new episodes`) fail(where, `the button under New episodes reads "${first.allNew}", not "All ${prep.newTotal} new episodes"`);
+  const allNew = await evaluate(`document.querySelector('[data-row="new"] .podcast-all-new')?.click();
+    ${wait(`document.querySelectorAll('[data-row="new"] .episode').length > 5`)}
+    return document.querySelectorAll('[data-row="new"] .episode').length;`);
+  if (allNew !== prep.newTotal) fail(where, `All new episodes lists ${allNew}, not the server's ${prep.newTotal}`);
+
+  // Skip on first open saves a choice of none, and the picker stays closed
+  // after a reload. Where categories were chosen already (a second run), the
+  // first open is played by answering GET /podcasts/categories with chosen
+  // false; Skip's PUT still reaches the server.
+  if (!first.picker) {
+    await intercept("*/api/v1/podcasts/categories", "Response",
+      rewrite((c, p) => (p.request.method === "GET" ? { ...c, picked: [], chosen: false } : c)));
+    await freshPage(s, "/podcasts");
+  }
+  const skipped = await evaluate(`${wait(`document.querySelector(".podcast-categories")`)}
+    const shown = !!document.querySelector(".podcast-categories");
+    const b = [...document.querySelectorAll(".podcast-categories button")].find((x) => x.textContent === "Skip");
+    if (!b) return { shown, skip: false };
+    b.click();
+    ${wait(`!document.querySelector(".podcast-categories")`)}
+    await new Promise((r) => setTimeout(r, 300));
+    return { shown, skip: true, closed: !document.querySelector(".podcast-categories") };`);
+  await stopIntercepting();
+  const afterSkip = await evaluate(`return (await (await fetch("/api/v1/podcasts/categories")).json());`);
+  if (!skipped.shown || !skipped.skip) fail(where, "no category picker with Skip on first open");
+  else if (!skipped.closed) fail(where, "Skip did not close the category picker");
+  if (!afterSkip.chosen || JSON.stringify(afterSkip.picked) !== "[]") fail(where, `after Skip the server has ${JSON.stringify({ picked: afterSkip.picked, chosen: afterSkip.chosen })}, not a choice of none`);
+  await freshPage(s, "/podcasts");
+  const reopened = await evaluate(`${wait(`document.querySelector(".podcast-popular-head")`)}
+    return { picker: !!document.querySelector(".podcast-categories"), choose: (document.querySelector(".podcast-choose") || {}).textContent || "" };`);
+  if (reopened.picker) fail(where, "after Skip the category picker opens again on reload");
+  if (reopened.choose !== "Choose categories") fail(where, `after Skip the Popular button reads "${reopened.choose}"`);
 
   // Pick Comedy alone, from the picker on first open or from Categories.
   const picked = await evaluate(`
@@ -1589,6 +1660,33 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
   const backJunk = back.text.match(/\b(null|undefined|NaN)\b|\[object \w+\]/);
   if (backJunk) fail(where, `with categories chosen the page shows "${backJunk[0]}" in "...${back.text.slice(Math.max(0, backJunk.index - 60), backJunk.index + 20).replace(/\s+/g, " ")}..."`);
 
+  // A chart Apple did not answer (502): the row says so with Try again, which
+  // draws it once the chart answers.
+  await intercept("*/api/v1/podcasts/charts/*", "Request",
+    (p) => fulfill(p, 502, { error: "chart_failed", message: "Apple's podcast charts did not answer. Try again later." }));
+  await freshPage(s, "/podcasts");
+  const failedChart = await evaluate(`${wait(`document.querySelector('.podcast-chart-slot[data-genre="1303"] .podcast-chart-failed button')`)}
+    const f = document.querySelector('.podcast-chart-slot[data-genre="1303"] .podcast-chart-failed');
+    return { text: f ? f.innerText : "", button: !!(f && f.querySelector("button")), row: !!document.querySelector('[data-row="chart-1303"]') };`);
+  await stopIntercepting();
+  const retried = await evaluate(`document.querySelector('.podcast-chart-slot[data-genre="1303"] .podcast-chart-failed button')?.click();
+    ${wait(`document.querySelector('[data-row="chart-1303"] .podcast-chart-card')`)}
+    return { row: !!document.querySelector('[data-row="chart-1303"] .podcast-chart-card'), failed: !!document.querySelector(".podcast-chart-failed") };`);
+  if (!/Popular in Comedy/.test(failedChart.text) || !/did not answer/.test(failedChart.text) || !failedChart.button || failedChart.row) {
+    fail(where, `a failed chart shows ${JSON.stringify(failedChart)}, not its message and Try again`);
+  }
+  if (!retried.row || retried.failed) fail(where, `Try again did not draw the chart: ${JSON.stringify(retried)}`);
+  // An empty chart draws no row at all.
+  await intercept("*/api/v1/podcasts/charts/*", "Request", (p) => fulfill(p, 200, { category: { id: 1303, name: "Comedy" }, shows: [] }));
+  await freshPage(s, "/podcasts");
+  const emptyChart = await evaluate(`${wait(`document.querySelector('.podcast-chart-slot[data-genre="1303"]') && !document.querySelector('.podcast-chart-slot [role="status"]')`)}
+    await new Promise((r) => setTimeout(r, 300));
+    const slot = document.querySelector('.podcast-chart-slot[data-genre="1303"]');
+    return { slot: !!slot, children: slot ? slot.children.length : -1, text: slot ? slot.innerText : "" };`);
+  await stopIntercepting();
+  if (!emptyChart.slot || emptyChart.children !== 0) fail(where, `an empty chart drew "${emptyChart.text.replace(/\s+/g, " ").slice(0, 120)}"`);
+  await freshPage(s, "/podcasts");
+
   // Continue listening resumes from where it stopped, with a real mouse click.
   const cont = await evaluate(`${wait(`document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]')`)}
     const b = document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]');
@@ -1609,6 +1707,39 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
       const a = ${audio};
       return { t: a ? a.currentTime : -1, episode: (document.getElementById("music-bar") || {}).dataset?.episode || null };`);
     if (resumed.episode !== String(prep.ep) || !(resumed.t >= 4.5 && resumed.t < 9)) fail(where, `Continue listening played ${JSON.stringify(resumed)}, not episode ${prep.ep} from 5 s`);
+    // Paused further on, the same card resumes from the newer place, not the
+    // one the page loaded with, and shows it.
+    const card = `document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]')`;
+    const later = await evaluate(`const p = await import("/js/music/player.js");
+      ${wait(`(${audio})?.currentTime > 7.5`, 80)}
+      const n = p.debug.saves.length;
+      document.querySelector("#music-bar .mb-play").click();
+      ${wait(`p.debug.saves.length > n`)}
+      const saved = p.debug.saves[p.debug.saves.length - 1];
+      await new Promise((r) => setTimeout(r, 300));
+      const c = ${card};
+      if (!c) return { saved: saved ? saved.position_s : -1, card: false };
+      c.scrollIntoView({ block: "center" });
+      const r = c.getBoundingClientRect();
+      return { saved: saved ? saved.position_s : -1, card: true, left: c.querySelector(".faint").textContent, x: r.left + r.width / 2, y: r.top + r.height / 3 };`);
+    if (!later.card) fail(where, "the Continue listening card left the row after a pause part way");
+    else {
+      if (later.left === first.left) fail(where, `after a pause at ${later.saved} s the card still says "${later.left}"`);
+      await s("Input.dispatchMouseEvent", { type: "mouseMoved", x: later.x, y: later.y });
+      await s("Input.dispatchMouseEvent", { type: "mousePressed", x: later.x, y: later.y, button: "left", clickCount: 1 });
+      await s("Input.dispatchMouseEvent", { type: "mouseReleased", x: later.x, y: later.y, button: "left", clickCount: 1 });
+      const again = await evaluate(`${wait(`(${audio})?.currentTime > 0.3`)}
+        const a = ${audio};
+        return a ? a.currentTime : -1;`);
+      if (!(later.saved > 7 && again >= later.saved - 0.5)) fail(where, `paused at ${later.saved} s, the same card played from ${again} s`);
+      // Played to its end, the episode leaves Continue listening.
+      const gone = await evaluate(`const a = ${audio};
+        // The episode is 15 s long; a converted stream may not know its length.
+        if (a) a.currentTime = Number.isFinite(a.duration) ? Math.max(0, a.duration - 0.4) : 14.6;
+        ${wait(`!${card}`, 80)}
+        return !${card};`);
+      if (!gone) fail(where, "an episode played to its end stays in Continue listening");
+    }
     await evaluate(`const b = document.querySelector("#music-bar .mb-btn[aria-label^='Stop']"); if (b) b.click();
       await new Promise((r) => setTimeout(r, 500));`);
   }
@@ -1618,18 +1749,7 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
   // podcasts.search off: the same page, with /me saying so.
   console.log("podcast dashboard, search off");
   ex.reset();
-  let rewriting = true;
-  onEvent(async (m) => {
-    if (m.method !== "Fetch.requestPaused") return;
-    const { requestId, responseStatusCode, responseHeaders } = m.params;
-    if (!rewriting) return s("Fetch.continueRequest", { requestId }).catch(() => {});
-    const body = await s("Fetch.getResponseBody", { requestId });
-    const me = JSON.parse(body.base64Encoded ? Buffer.from(body.body, "base64").toString("utf8") : body.body);
-    me.podcast_search = false;
-    await s("Fetch.fulfillRequest", { requestId, responseCode: responseStatusCode, responseHeaders,
-      body: Buffer.from(JSON.stringify(me)).toString("base64") }).catch(() => {});
-  });
-  await s("Fetch.enable", { patterns: [{ urlPattern: "*/api/v1/me", requestStage: "Response" }] });
+  await intercept("*/api/v1/me", "Response", rewrite((me) => ({ ...me, podcast_search: false })));
   // A new page, so the app asks for /me again.
   await freshPage(s, "/podcasts");
   const off = await evaluate(`${wait(`document.querySelector('[data-row="shows"] .podcast-card')`)}
@@ -1639,8 +1759,7 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
     return { shows: !!document.querySelector('[data-row="shows"] .podcast-card'), search: !!document.querySelector(".podcast-search"),
       popular: !!document.querySelector(".podcast-popular, .podcast-categories, .podcast-chart-card"), asked, feed: !!document.querySelector(".podcast-add input"),
       error: !!document.querySelector("#view .error-box"), text: view ? view.innerText : "" };`);
-  rewriting = false;
-  await s("Fetch.disable");
+  await stopIntercepting();
   if (!off.shows || !off.feed) fail(where, "with search off the page lost Your shows or the feed URL box");
   if (off.search) fail(where, "with search off the page still shows the search box");
   if (off.popular) fail(where, "with search off the page still shows Popular or the category picker");
@@ -1655,8 +1774,9 @@ async function podcastDashboard(s, evaluate, ids, ex, onEvent) {
 // An audiobook library's dashboard: Continue listening (the book in
 // progress), Recently added (every book, newest first), then a row for the
 // Sample Series in its order and one for B. Writer, both two books long, and
-// none for A. Author's one book; All books opens the full grid. One request
-// brings the library's author and series lists; each series or author row
+// none for A. Author's one book; All books opens the full grid. Continue
+// listening asks this library's books in progress, not every library's. One
+// request brings the library's author and series lists; each series or author row
 // asks without them (facets=0), so the lists are not sent once per row.
 async function audiobookDashboard(s, evaluate, ids, ex) {
   if (!ids.books || !ids.mp3Book) return; // audiobooks() above has failed already
@@ -1672,11 +1792,15 @@ async function audiobookDashboard(s, evaluate, ids, ex) {
   const dash = await evaluate(`${wait(`document.querySelector('[data-row="series:Sample Series"] .book-card') && document.querySelector('[data-row="author:B. Writer"] .book-card')`)}
     await new Promise((r) => setTimeout(r, 300));
     const titles = (key) => [...document.querySelectorAll('[data-row="' + key + '"] .book-card .title')].map((e) => e.textContent);
-    const books = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => n.includes("/api/v1/audiobooks/libraries/${ids.books}/books"));
+    const asked = performance.getEntriesByType("resource").map((e) => e.name);
+    const books = asked.filter((n) => n.includes("/api/v1/audiobooks/libraries/${ids.books}/books"));
+    const rowQ = (n) => n.includes("facets=0") && !n.includes("state=");
     return { text: document.getElementById("view").innerText, rows: [...document.querySelectorAll(".books-dashboard [data-row]")].map((r) => r.dataset.row + " " + r.querySelector("h2").textContent),
       cont: titles("continue"), added: titles("added"), series: titles("series:Sample Series"), author: titles("author:B. Writer"),
       all: (document.querySelector(".books-dashboard .books-all") || {}).getAttribute?.("href") || "",
-      full: books.filter((n) => !n.includes("facets=0")).length, light: books.filter((n) => n.includes("facets=0")).length };`);
+      full: books.filter((n) => !n.includes("facets=0")).length, light: books.filter(rowQ).length,
+      started: books.filter((n) => n.includes("state=in_progress") && n.includes("facets=0")).length,
+      across: asked.filter((n) => n.includes("/api/v1/audiobooks/continue")).length };`);
   const wantRows = ["continue Continue listening", "added Recently added", "series:Sample Series Sample Series series", "author:B. Writer By B. Writer"];
   if (dash.rows.join("|") !== wantRows.join("|")) fail(where, `rows are ${JSON.stringify(dash.rows)}`);
   if (dash.cont.join("|") !== "First Steps") fail(where, `Continue listening lists ${JSON.stringify(dash.cont)}`);
@@ -1684,6 +1808,8 @@ async function audiobookDashboard(s, evaluate, ids, ex) {
   if (dash.series.join("|") !== "First Steps|Second Steps") fail(where, `the series row lists ${JSON.stringify(dash.series)}, not the series in order`);
   if (dash.author.length !== 2) fail(where, `B. Writer's row lists ${JSON.stringify(dash.author)}`);
   if (dash.full !== 1 || dash.light !== 2) fail(where, `the dashboard asked for the author and series lists ${dash.full} times and without them ${dash.light} times (want 1 and 2)`);
+  // Continue listening asks this library's books in progress, so another library's books cannot crowd out this one's.
+  if (dash.started !== 1 || dash.across !== 0) fail(where, `Continue listening asked this library ${dash.started} times and every library ${dash.across} times (want 1 and 0)`);
   if (dash.all !== `#/audiobooks/${ids.books}/all`) fail(where, `All books links to "${dash.all}"`);
   const dashJunk = dash.text.match(/\b(null|undefined|NaN)\b|\[object \w+\]/);
   if (dashJunk) fail(where, `shows "${dashJunk[0]}"`);

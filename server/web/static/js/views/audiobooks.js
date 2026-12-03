@@ -78,22 +78,24 @@ export function audiobookLibraryView(args) {
 // audiobookDashboardView is a library's front page: Continue listening (its
 // books in progress), Recently added, then a row for each of its biggest
 // series and authors, with All books one click away. Two requests draw the
-// page; each series or author row is one more, capped at ROW books and
-// without the library's author and series lists (facets=0), which the first
-// request already brought.
+// page (the books in progress, and the newest with the library's author and
+// series lists); each series or author row is one more. Each is capped at ROW
+// books, and all but one leave the lists out (facets=0).
 async function audiobookDashboardView({ match }) {
   const id = Number(match[1]);
   const lib = state.libraries.find((l) => l.id === id);
   const name = lib ? lib.name : "Audiobooks";
+  // Continue listening asks this library's books, so the row's limit counts
+  // only its books, not those of other audiobook libraries.
   const [started, added] = await Promise.all([
-    api("/audiobooks/continue?limit=20").catch(() => ({ books: [] })),
+    api(`/audiobooks/libraries/${id}/books?state=in_progress&sort=recent&facets=0&limit=${ROW}`),
     api(`/audiobooks/libraries/${id}/books?sort=added&limit=${ROW}`),
   ]);
   const all = `#/audiobooks/${id}/all`;
   const row = (key, title, books, seeAll) => h("section", { class: "row books-row", "data-row": key, "aria-label": title },
     h("div", { class: "row-head" }, h("h2", {}, title), seeAll ? h("a", { href: seeAll, "aria-label": `See all ${title}` }, "See all") : null),
     scroller(h("div", { class: "strip books-strip" }, books.map(bookCard)), title));
-  const inProgress = (started.books || []).filter((b) => b.library_id === id);
+  const inProgress = started.books || [];
   const rows = [];
   if (inProgress.length) rows.push(row("continue", "Continue listening", inProgress));
   if (added.books.length) rows.push(row("added", "Recently added", added.books, `${all}?sort=added`));

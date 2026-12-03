@@ -287,22 +287,29 @@ type devShow struct {
 	title, author, genre string
 	explicit             bool
 	feed                 string // a path on dev-feeds; "" serves /directory/<id>.xml
+	// unlisted keeps a show out of search and the charts: it is subscribed
+	// to by its feed URL. episodes is how many its feed lists (2 if 0).
+	unlisted bool
+	episodes int
 }
 
 // devShows is the stand-in directory: the sample feed scripts/dev-server.sh
 // writes (feed.xml, which the smoke test subscribes to by its URL), a second
-// show served from here, and one marked explicit, which a kids profile never sees.
+// show served from here, and one marked explicit, which a kids profile never
+// sees; and, not in the directory, a show of eight recent episodes, so the
+// dashboard has more new episodes than it lists before "All new episodes".
 var devShows = []devShow{
 	{id: 9001, title: "Tidewater Talk", author: "Dev Harbor", genre: "Comedy"},
 	{id: 9002, title: "Harbor Radio Hour", author: "Dev Harbor", genre: "Arts", feed: "/feed.xml"},
 	{id: 9003, title: "Night Ferry Confessions", author: "Dev Harbor", genre: "Comedy", explicit: true},
+	{id: 9004, title: "Daily Tide", author: "Dev Harbor", genre: "News", unlisted: true, episodes: 8},
 }
 
 // devDirectory answers like Apple's podcast directory for devShows: its
 // search (/search?term=), a genre's top podcasts chart
 // (/us/rss/toppodcasts/limit=N/genre=G/json, the same shows for every genre)
 // and its lookup by id (/lookup?id=), and serves each show's feed but the
-// sample one at /directory/<id>.xml, two recent episodes of the sample tones.
+// sample one at /directory/<id>.xml: recent episodes of the sample tones.
 func devDirectory(mux *http.ServeMux, dir string) {
 	// The episodes' lengths, for the feeds' enclosures: dev-server.sh made the files before this starts.
 	size := map[string]int64{}
@@ -332,7 +339,7 @@ func devDirectory(mux *http.ServeMux, dir string) {
 		term := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("term")))
 		out := []map[string]any{}
 		for _, s := range devShows {
-			if term != "" && strings.Contains(strings.ToLower(s.title+" "+s.author), term) {
+			if !s.unlisted && term != "" && strings.Contains(strings.ToLower(s.title+" "+s.author), term) {
 				out = append(out, result(r, s))
 			}
 		}
@@ -341,6 +348,9 @@ func devDirectory(mux *http.ServeMux, dir string) {
 	mux.HandleFunc("GET /us/rss/toppodcasts/{limit}/{genre}/json", func(w http.ResponseWriter, r *http.Request) {
 		entries := []map[string]any{}
 		for _, s := range devShows {
+			if s.unlisted {
+				continue
+			}
 			entries = append(entries, map[string]any{"id": map[string]any{"attributes": map[string]any{"im:id": strconv.FormatInt(s.id, 10)}}})
 		}
 		answer(w, map[string]any{"feed": map[string]any{"entry": entries}})
@@ -352,7 +362,7 @@ func devDirectory(mux *http.ServeMux, dir string) {
 		}
 		out := []map[string]any{}
 		for _, s := range devShows {
-			if want[strconv.FormatInt(s.id, 10)] {
+			if !s.unlisted && want[strconv.FormatInt(s.id, 10)] {
 				out = append(out, result(r, s))
 			}
 		}
@@ -375,6 +385,22 @@ func devDirectory(mux *http.ServeMux, dir string) {
 		if show.explicit {
 			explicit = "true"
 		}
+		n := show.episodes
+		if n == 0 {
+			n = 2
+		}
+		var items strings.Builder
+		for i := n; i >= 1; i-- {
+			// Newest first, a day apart, the sample tones in turn.
+			file := fmt.Sprintf("episode-%d.mp3", 2-i%2)
+			_, _ = fmt.Fprintf(&items, `<item>
+  <title>%s: Tide %d</title>
+  <guid isPermaLink="false">dev-%d-%d</guid>
+  <pubDate>%s</pubDate>
+  <enclosure url="%s/%s" type="audio/mpeg" length="%d"/>
+</item>
+`, show.title, i, show.id, i, now.Add(-time.Duration(n-i+1)*time.Hour*20).Format(time.RFC1123Z), origin(r), file, size[file])
+		}
 		w.Header().Set("Content-Type", "application/rss+xml")
 		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
@@ -385,23 +411,8 @@ func devDirectory(mux *http.ServeMux, dir string) {
 <itunes:author>%[4]s</itunes:author>
 <itunes:explicit>%[5]s</itunes:explicit>
 <itunes:image href="%[1]s/show.png"/>
-<item>
-  <title>%[2]s: Second Tide</title>
-  <guid isPermaLink="false">dev-%[3]d-2</guid>
-  <pubDate>%[8]s</pubDate>
-  <itunes:duration>0:15</itunes:duration>
-  <enclosure url="%[1]s/episode-2.mp3" type="audio/mpeg" length="%[6]d"/>
-</item>
-<item>
-  <title>%[2]s: First Tide</title>
-  <guid isPermaLink="false">dev-%[3]d-1</guid>
-  <pubDate>%[9]s</pubDate>
-  <itunes:duration>20</itunes:duration>
-  <enclosure url="%[1]s/episode-1.mp3" type="audio/mpeg" length="%[7]d"/>
-</item>
-</channel>
+%[6]s</channel>
 </rss>
-`, origin(r), show.title, show.id, show.author, explicit, size["episode-2.mp3"], size["episode-1.mp3"],
-			now.Add(-2*time.Hour).Format(time.RFC1123Z), now.Add(-7*24*time.Hour).Format(time.RFC1123Z))
+`, origin(r), show.title, show.id, show.author, explicit, items.String())
 	})
 }

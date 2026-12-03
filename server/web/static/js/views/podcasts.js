@@ -165,8 +165,10 @@ function opmlTools() {
     h("button", { class: "btn btn-small", type: "button", onclick: () => file.click() }, "Import OPML"), file);
 }
 
-// How many new episodes the dashboard lists before "All new episodes".
+// How many new episodes the dashboard lists before "All new episodes", and
+// the most it loads.
 const NEW_PREVIEW = 5;
+const NEW_LIMIT = 50;
 
 // timeLeft is "12 min left" for an episode part way through, or how far in
 // it is when the feed gave no length.
@@ -178,18 +180,62 @@ function timeLeft(ep) {
 
 // continueCard is a Continue listening card: the episode's artwork with how
 // far through it is, its title, show and time left. One click plays it from
-// where it stopped.
+// where it stopped now, not where it was when the page loaded: the place the
+// player has, for the episode it holds, else the server's. update(changes)
+// redraws it after a save.
 function continueCard(ep) {
   const art = h("div", { class: "art music-art podcast-art" });
   const placeholder = () => art.prepend(h("div", { class: "placeholder" }, h("span", {}, ep.podcast_title || ep.title)));
   art.append(fadeImg(ep.artwork_url || showArtUrl(ep.podcast_id), { onFail: placeholder }));
-  if (ep.duration_seconds) {
-    art.append(h("div", { class: "progress" }, h("i", { style: { width: `${Math.min(100, (100 * ep.position_seconds) / ep.duration_seconds)}%` } })));
-  }
+  const bar = h("i");
+  if (ep.duration_seconds) art.append(h("div", { class: "progress" }, bar));
   art.append(h("span", { class: "podcast-resume" }, micon("play")));
-  return h("button", { type: "button", class: "card music-card podcast-continue", "data-episode": String(ep.id), title: `Resume ${ep.title}`,
-    "aria-label": `Resume ${ep.title}, ${ep.podcast_title}, ${timeLeft(ep)}`, onclick: () => player.playEpisode(ep) },
-  art, h("div", { class: "title" }, ep.title), h("div", { class: "sub" }, ep.podcast_title), h("div", { class: "sub faint" }, timeLeft(ep)));
+  const left = h("div", { class: "sub faint" });
+  const resume = async () => {
+    const cur = player.currentEpisode();
+    if (cur && cur.id === ep.id) {
+      player.playEpisode({ ...ep, position_seconds: player.bookPos(), played: false });
+      return;
+    }
+    try {
+      const p = await api(`/podcasts/episodes/${ep.id}/progress`);
+      Object.assign(ep, { position_seconds: p.position_seconds, played: p.played });
+    } catch { /* the place the page has */ }
+    player.playEpisode(ep);
+  };
+  const card = h("button", { type: "button", class: "card music-card podcast-continue", "data-episode": String(ep.id), title: `Resume ${ep.title}`,
+    onclick: resume }, art, h("div", { class: "title" }, ep.title), h("div", { class: "sub" }, ep.podcast_title), left);
+  const draw = () => {
+    if (ep.duration_seconds) bar.style.width = `${Math.min(100, (100 * ep.position_seconds) / ep.duration_seconds)}%`;
+    left.textContent = timeLeft(ep);
+    card.setAttribute("aria-label", `Resume ${ep.title}, ${ep.podcast_title}, ${timeLeft(ep)}`);
+  };
+  draw();
+  card.update = (changes) => {
+    Object.assign(ep, changes);
+    draw();
+  };
+  return card;
+}
+
+// followContinue keeps a Continue listening row current from the player's
+// saves: a card shows the newer place, and leaves the row once its episode is
+// played (the row with it, when it was the last). It returns the cleanup.
+function followContinue(row) {
+  let seen = player.debug.saves.length;
+  return player.onChange(() => {
+    while (seen < player.debug.saves.length) {
+      const s = player.debug.saves[seen++];
+      const card = s.episode != null && row.querySelector(`.podcast-continue[data-episode="${s.episode}"]`);
+      if (!card) continue;
+      if (s.finished) {
+        card.remove();
+        if (!row.querySelector(".podcast-continue")) row.remove();
+      } else if (card.update) {
+        card.update({ position_seconds: s.position_s, played: false });
+      }
+    }
+  });
 }
 
 // dashRow is a titled row of cards that scrolls sideways.
@@ -344,7 +390,7 @@ function categoryPicker(cats, { onSaved, onClose }) {
 // the foot. Rows with nothing in them are left out.
 export async function podcastsView() {
   const discover = !!(state.me && state.me.podcast_search);
-  const load = () => Promise.all([api("/podcasts"), api(`/podcasts/new?limit=50`),
+  const load = () => Promise.all([api("/podcasts"), api(`/podcasts/new?limit=${NEW_LIMIT}`),
     api("/podcasts/continue").catch(() => ({ episodes: [] }))]);
   const [subs0, fresh0, cont0] = await load();
   const subs = subscriptions();
@@ -360,12 +406,18 @@ export async function podcastsView() {
     stops = [];
     count.textContent = `${shows.length} ${shows.length === 1 ? "show" : "shows"}`;
     const sections = [];
-    if (cont.length) sections.push(dashRow("continue", "Continue listening", cont.map(continueCard), { cls: "podcast-strip" }));
+    if (cont.length) {
+      const row = dashRow("continue", "Continue listening", cont.map(continueCard), { cls: "podcast-strip" });
+      stops.push(followContinue(row));
+      sections.push(row);
+    }
     if (fresh.length) {
       const list = h("ol", { class: "episodes new-episodes" }, (allNew ? fresh : fresh.slice(0, NEW_PREVIEW)).map((ep) => episodeRow(ep, { withShow: true })));
       stops.push(follow(list));
       const more = fresh.length > NEW_PREVIEW ? h("button", { class: "btn btn-small podcast-all-new", type: "button",
-        onclick: () => { allNew = !allNew; drawMine(shows, fresh, cont); } }, allNew ? "Fewer" : `All ${fresh.length} new episodes`) : null;
+        onclick: () => { allNew = !allNew; drawMine(shows, fresh, cont); } }, allNew ? "Fewer"
+        // At the limit there may be more than were loaded, so no count.
+        : fresh.length >= NEW_LIMIT ? `The ${fresh.length} newest episodes` : `All ${fresh.length} new episodes`) : null;
       sections.push(h("section", { class: "podcast-new", "data-row": "new", "aria-label": "New episodes" },
         h("div", { class: "row-head" }, h("h2", {}, "New episodes")), list, more));
     }
