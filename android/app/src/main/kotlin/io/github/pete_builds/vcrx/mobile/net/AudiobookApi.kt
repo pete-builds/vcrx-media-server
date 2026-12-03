@@ -10,6 +10,19 @@ import okhttp3.RequestBody.Companion.toRequestBody
 suspend fun ServerApi.audiobooks(libraryId: Long, sort: String = "title", limit: Int = 500): AudiobookPage =
     get("/api/v1/audiobooks/libraries/$libraryId/books?sort=$sort&limit=$limit", AudiobookPage.serializer())
 
+/** A library's books by one author or in one series, as many as a dashboard row holds. */
+suspend fun ServerApi.audiobooksBy(libraryId: Long, author: String? = null, series: String? = null, sort: String = "title", limit: Int = 20): AudiobookPage {
+    val u = url("/api/v1/audiobooks/libraries/$libraryId/books").newBuilder()
+        .addQueryParameter("sort", sort)
+        .addQueryParameter("limit", limit.toString())
+        .apply {
+            author?.let { addQueryParameter("author", it) }
+            series?.let { addQueryParameter("series", it) }
+        }
+        .build()
+    return send(Request.Builder().url(u).build(), AudiobookPage.serializer())
+}
+
 /** Books in progress; empty from a server without audiobooks, which answers 404. */
 suspend fun ServerApi.audiobooksInProgress(): List<AudiobookBook> = try {
     get("/api/v1/audiobooks/continue", AudiobookContinue.serializer()).books

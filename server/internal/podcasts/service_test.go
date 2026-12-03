@@ -336,7 +336,7 @@ func TestSearchDirectory(t *testing.T) {
 			{"collectionName":"No feed","artistName":"Cy"}]}`)
 	}))
 	defer itunes.Close()
-	s := NewService(&Store{}, Guard{AllowHosts: []string{strings.TrimPrefix(itunes.URL, "http://")}}, "")
+	s := NewService(&Store{DB: openDB(t)}, Guard{AllowHosts: []string{strings.TrimPrefix(itunes.URL, "http://")}}, "")
 	s.SearchURL = itunes.URL + "/search"
 	if _, err := s.SearchDirectory(context.Background(), Viewer{}, "tide"); !errors.Is(err, ErrSearchOff) {
 		t.Fatalf("search while off: %v", err)
@@ -365,7 +365,7 @@ func TestSearchDirectoryListsEachFeedOnce(t *testing.T) {
 			{"collectionName":"Salty","feedUrl":"https://feeds.example.com/salty.xml"}]}`)
 	}))
 	defer itunes.Close()
-	s := NewService(&Store{}, Guard{AllowHosts: []string{strings.TrimPrefix(itunes.URL, "http://")}}, "")
+	s := NewService(&Store{DB: openDB(t)}, Guard{AllowHosts: []string{strings.TrimPrefix(itunes.URL, "http://")}}, "")
 	s.Search, s.SearchURL = true, itunes.URL+"/search"
 	res, err := s.SearchDirectory(context.Background(), Viewer{}, "tide")
 	if err != nil || len(res) != 2 || res[0].Title != "Tide Tables" || res[1].Title != "Salty" {
@@ -393,7 +393,7 @@ func TestSearchDirectoryFeedIsExplicitIfAnyListingIs(t *testing.T) {
 					{"collectionName":"Salty","feedUrl":"https://feeds.example.com/salty.xml","collectionExplicitness":"notExplicit"}]}`)
 			}))
 			defer itunes.Close()
-			s := NewService(&Store{}, Guard{AllowHosts: []string{strings.TrimPrefix(itunes.URL, "http://")}}, "")
+			s := NewService(&Store{DB: openDB(t)}, Guard{AllowHosts: []string{strings.TrimPrefix(itunes.URL, "http://")}}, "")
 			s.Search, s.SearchURL = true, itunes.URL+"/search"
 			res, err := s.SearchDirectory(context.Background(), Viewer{NoExplicit: true}, "tide")
 			if err != nil || len(res) != 1 || res[0].Title != "Salty" {
@@ -404,5 +404,136 @@ func TestSearchDirectoryFeedIsExplicitIfAnyListingIs(t *testing.T) {
 				t.Fatalf("results %+v %v", res, err)
 			}
 		})
+	}
+}
+
+// Continue listening is the viewer's own episodes part way through, most
+// recently listened first: not one they finished, not one they never
+// started, nothing from a show they do not subscribe to, nothing marked
+// explicit for a kids viewer, and at most the limit.
+func TestContinueEpisodes(t *testing.T) {
+	t.Parallel()
+	h := newFeedHost(t)
+	s := newService(t, h)
+	clock := time.Unix(1_800_000_000, 0)
+	s.Store.Now = func() time.Time { return clock }
+	ctx := context.Background()
+	ann, bob := Viewer{UserID: 1}, Viewer{UserID: 2}
+	p, _, err := s.Subscribe(ctx, ann, h.srv.URL+"/feed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eps, _, _ := s.Store.Episodes(ctx, ann, p.ID, 10, 0) // Ep 3, Ep 2, Ep 1
+	listen := func(v Viewer, ep int64, at float64) {
+		t.Helper()
+		clock = clock.Add(time.Minute)
+		if _, err := s.Store.SetProgress(ctx, v, ep, at, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	titles := func(v Viewer, limit int) string {
+		t.Helper()
+		got, err := s.Store.ContinueEpisodes(ctx, v, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range got {
+			out = append(out, e.Title)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := titles(ann, 20); got != "" {
+		t.Fatalf("nothing started yet, got %q", got)
+	}
+	listen(ann, eps[2].ID, 30)  // Ep 1
+	listen(ann, eps[0].ID, 60)  // Ep 3
+	listen(ann, eps[1].ID, 575) // Ep 2, near its end: played
+	listen(ann, eps[1].ID, 100) // played already, listened to again: it stays played
+	if got := titles(ann, 20); got != "Ep 3,Ep 1" {
+		t.Fatalf("continue: %q", got)
+	}
+	listen(ann, eps[2].ID, 45) // Ep 1 again: now the most recent
+	if got := titles(ann, 20); got != "Ep 1,Ep 3" {
+		t.Fatalf("after listening to Ep 1 again: %q", got)
+	}
+	if got := titles(ann, 1); got != "Ep 1" {
+		t.Fatalf("limit 1: %q", got)
+	}
+	if _, err := s.Store.SetPlayed(ctx, ann, eps[0].ID, false); err != nil { // marked unplayed: its place resets
+		t.Fatal(err)
+	}
+	if got := titles(ann, 20); got != "Ep 1" {
+		t.Fatalf("an episode with its place reset: %q", got)
+	}
+	// Bob does not subscribe: a place of his left in the show's episodes (as
+	// after an import gone wrong) never shows.
+	if _, err := s.Store.DB.Exec(`INSERT INTO podcast_episode_state (user_id, episode_id, position_seconds, played, updated_at) VALUES (2, ?, 50, 0, 1)`, eps[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(bob, 20); got != "" {
+		t.Fatalf("bob sees a show he does not subscribe to: %q", got)
+	}
+	if _, _, err := s.Subscribe(ctx, bob, h.srv.URL+"/feed.xml"); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(bob, 20); got != "Ep 3" {
+		t.Fatalf("bob's own place, not ann's: %q", got)
+	}
+	// An explicit show is hidden from a kids viewer.
+	if _, err := s.Store.DB.Exec(`UPDATE podcasts SET explicit = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(Viewer{UserID: 1, NoExplicit: true}, 20); got != "" {
+		t.Fatalf("kids viewer sees an explicit show: %q", got)
+	}
+	if got := titles(ann, 20); got != "Ep 1" {
+		t.Fatalf("ann without the ceiling: %q", got)
+	}
+}
+
+// A search result the viewer subscribes to is marked, with their show's id,
+// matched by its feed URL as on a Popular row; another person's subscription
+// marks nothing for them.
+func TestSearchMarksTheViewersSubscriptions(t *testing.T) {
+	t.Parallel()
+	itunes := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"results":[
+			{"collectionName":"Tide Tables","feedUrl":"https://feeds.example.com/tide.xml#latest"},
+			{"collectionName":"Salty","feedUrl":"https://feeds.example.com/salty.xml"}]}`)
+	}))
+	defer itunes.Close()
+	s := NewService(&Store{DB: openDB(t)}, Guard{AllowHosts: []string{strings.TrimPrefix(itunes.URL, "http://")}}, "")
+	s.Search, s.SearchURL = true, itunes.URL+"/search"
+	ctx := context.Background()
+	var id int64
+	if err := s.Store.DB.QueryRow(`INSERT INTO podcasts (feed_url, title, added_at) VALUES ('https://feeds.example.com/tide.xml', 'Tide Tables', 0) RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Store.Subscribe(ctx, 1, id); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.SearchDirectory(ctx, Viewer{UserID: 1}, "tide")
+	if err != nil || len(res) != 2 {
+		t.Fatalf("results %+v %v", res, err)
+	}
+	if !res[0].Subscribed || res[0].PodcastID != id || res[1].Subscribed || res[1].PodcastID != 0 {
+		t.Fatalf("ann: %+v", res)
+	}
+	res, _ = s.SearchDirectory(ctx, Viewer{UserID: 2}, "tide")
+	for _, r := range res {
+		if r.Subscribed || r.PodcastID != 0 {
+			t.Errorf("bob sees ann's subscription: %+v", r)
+		}
+	}
+	// A kids viewer of an explicit show they subscribe to is not told of it.
+	if _, err := s.Store.DB.Exec(`UPDATE podcasts SET explicit = 1`); err != nil {
+		t.Fatal(err)
+	}
+	res, _ = s.SearchDirectory(ctx, Viewer{UserID: 1, NoExplicit: true}, "tide")
+	for _, r := range res {
+		if r.Subscribed || r.PodcastID != 0 {
+			t.Errorf("kids viewer is told of an explicit subscription: %+v", r)
+		}
 	}
 }

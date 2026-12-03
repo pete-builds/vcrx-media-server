@@ -456,3 +456,132 @@ func TestPodcastCategoriesAndCharts(t *testing.T) {
 		}
 	}
 }
+
+// Continue listening is the caller's own episodes part way through: the
+// friend's place puts the episode in their row and not the admin's, a
+// finished episode leaves it, a silly limit is held to the row's size, and
+// unsubscribing takes it away.
+func TestPodcastContinue(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	h := withPodcasts(t, f)
+	show, ep := h.subscribe(t, f, f.friendTok, h.cleanURL)
+	h.subscribe(t, f, f.adminTok, h.cleanURL)
+	type row struct {
+		Episodes []struct {
+			ID       int64
+			Title    string
+			Position float64 `json:"position_seconds"`
+		}
+	}
+	get := func(tok, query string) row {
+		t.Helper()
+		var out row
+		r := f.do("GET", "/api/v1/podcasts/continue"+query, tok, nil)
+		r.json(t, &out)
+		if r.code != 200 || out.Episodes == nil {
+			t.Fatalf("continue%s: %d %s", query, r.code, r.body)
+		}
+		return out
+	}
+	if got := get(f.friendTok, ""); len(got.Episodes) != 0 {
+		t.Fatalf("nothing started yet: %+v", got)
+	}
+	prog := fmt.Sprintf("/api/v1/podcasts/episodes/%d/progress", ep)
+	if r := f.do("PUT", prog, f.friendTok, map[string]any{"position_seconds": 125.5}); r.code != 200 {
+		t.Fatalf("save: %d %s", r.code, r.body)
+	}
+	for _, q := range []string{"", "?limit=1", "?limit=0", "?limit=-4", "?limit=100000", "?limit=x"} {
+		got := get(f.friendTok, q)
+		if len(got.Episodes) != 1 || got.Episodes[0].ID != ep || got.Episodes[0].Title != h.cleanEpName || got.Episodes[0].Position != 125.5 {
+			t.Fatalf("friend's row%s: %+v", q, got)
+		}
+	}
+	if got := get(f.adminTok, ""); len(got.Episodes) != 0 {
+		t.Fatalf("the admin sees the friend's place: %+v", got)
+	}
+	if r := f.do("PUT", prog, f.friendTok, map[string]any{"position_seconds": 590}); r.code != 200 {
+		t.Fatalf("near the end: %d %s", r.code, r.body)
+	}
+	if got := get(f.friendTok, ""); len(got.Episodes) != 0 {
+		t.Fatalf("a played episode stays in Continue listening: %+v", got)
+	}
+	// Marked unplayed and started again.
+	if r := f.do("PUT", fmt.Sprintf("/api/v1/podcasts/episodes/%d/played", ep), f.friendTok, map[string]any{"played": false}); r.code != 200 {
+		t.Fatalf("unplayed: %d %s", r.code, r.body)
+	}
+	if r := f.do("PUT", prog, f.friendTok, map[string]any{"position_seconds": 60}); r.code != 200 {
+		t.Fatalf("save again: %d %s", r.code, r.body)
+	}
+	if got := get(f.friendTok, ""); len(got.Episodes) != 1 {
+		t.Fatalf("started again: %+v", got)
+	}
+	if r := f.do("DELETE", fmt.Sprintf("/api/v1/podcasts/shows/%d", show), f.friendTok, nil); r.code != 204 {
+		t.Fatalf("unsubscribe: %d %s", r.code, r.body)
+	}
+	if got := get(f.friendTok, ""); len(got.Episodes) != 0 {
+		t.Fatalf("an unsubscribed show's episode: %+v", got)
+	}
+}
+
+// The row is capped: a person part way through more episodes than it holds
+// gets the most recent ones.
+func TestPodcastContinueIsCapped(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	h := withPodcasts(t, f)
+	_, ep := h.subscribe(t, f, f.friendTok, h.cleanURL)
+	friend := f.userID("friend")
+	var podcastID int64
+	if err := f.db.QueryRow(`SELECT podcast_id FROM podcast_episodes WHERE id = ?`, ep).Scan(&podcastID); err != nil {
+		t.Fatal(err)
+	}
+	for i := range podcasts.ContinueRow + 5 {
+		var id int64
+		if err := f.db.QueryRow(`INSERT INTO podcast_episodes (podcast_id, guid, title, enclosure_url, added_at) VALUES (?, ?, ?, 'http://x/a.mp3', 0) RETURNING id`,
+			podcastID, fmt.Sprint("extra-", i), fmt.Sprint("Extra ", i)).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.Exec(`INSERT INTO podcast_episode_state (user_id, episode_id, position_seconds, played, updated_at) VALUES (?, ?, 10, 0, ?)`, friend, id, 1000+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out struct{ Episodes []struct{ Title string } }
+	r := f.do("GET", "/api/v1/podcasts/continue?limit=500", f.friendTok, nil)
+	r.json(t, &out)
+	if r.code != 200 || len(out.Episodes) != podcasts.ContinueRow || out.Episodes[0].Title != fmt.Sprint("Extra ", podcasts.ContinueRow+4) {
+		t.Fatalf("capped row: %d %d %+v", r.code, len(out.Episodes), out.Episodes)
+	}
+}
+
+// Search results mark the caller's own subscriptions, as a Popular row does.
+func TestPodcastSearchMarksSubscriptions(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	h := withPodcasts(t, f)
+	show, _ := h.subscribe(t, f, f.friendTok, h.cleanURL)
+	type results struct {
+		Results []struct {
+			Title      string
+			Subscribed bool
+			PodcastID  int64 `json:"podcast_id"`
+		}
+	}
+	var res results
+	r := f.do("GET", "/api/v1/podcasts/search?q=walk", f.friendTok, nil)
+	r.json(t, &res)
+	if r.code != 200 || len(res.Results) != 2 || res.Results[0].Subscribed || !res.Results[1].Subscribed || res.Results[1].PodcastID != show ||
+		strings.Contains(string(r.body), `"podcast_id":0`) {
+		t.Fatalf("friend's search: %d %s", r.code, r.body)
+	}
+	res = results{}
+	f.do("GET", "/api/v1/podcasts/search?q=walk", f.adminTok, nil).json(t, &res)
+	if len(res.Results) != 2 {
+		t.Fatalf("the admin's search: %+v", res)
+	}
+	for _, x := range res.Results {
+		if x.Subscribed || x.PodcastID != 0 {
+			t.Fatalf("the admin sees the friend's subscription: %+v", res)
+		}
+	}
+}

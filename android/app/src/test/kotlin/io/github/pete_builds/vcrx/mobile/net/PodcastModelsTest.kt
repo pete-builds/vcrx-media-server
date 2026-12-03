@@ -82,11 +82,16 @@ class PodcastModelsTest {
     fun searchResultsAndOneEpisode() {
         val found = json.decodeFromString(
             PodcastSearchResponse.serializer(),
-            """{"results":[{"title":"Harbor Talk","author":"Mara Quill","feed_url":"https://example.com/feed.xml","genre":"Society","explicit":false},
+            """{"results":[{"title":"Harbor Talk","author":"Mara Quill","feed_url":"https://example.com/feed.xml","genre":"Society","explicit":false,"subscribed":true,"podcast_id":4},
               {"title":"Bare","feed_url":"https://example.org/rss"}]}""",
         ).results
         assertEquals("https://example.com/feed.xml", found[0].feedUrl)
+        assertTrue(found[0].subscribed)
+        assertEquals(4L, found[0].podcastId)
         assertEquals("", found[1].author)
+        // An older server sends no subscribed flag: not subscribed.
+        assertFalse(found[1].subscribed)
+        assertNull(found[1].podcastId)
         val one = json.decodeFromString(
             PodcastEpisodeResponse.serializer(),
             """{"episode":{"id":11,"podcast_id":3,"podcast_title":"Harbor Talk","title":"Two","explicit":false,

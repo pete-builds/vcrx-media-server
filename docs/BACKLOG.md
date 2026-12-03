@@ -64,7 +64,7 @@ Each item says what was asked, what exists today, and the shape of the work, so 
 
 **Shape of the work:** web and TV. Web: a More menu in the top bar holding Podcasts, Audiobooks (the audiobook libraries) and Live Music, so the bar keeps Home, the video and music libraries, IPTV and (for admins) Activity; the phone's More sheet keeps them as now. TV: one More entry in the rail that opens a small page of those three, each with its icon; Back returns to the rail on More. The More entry shows only when at least one of the three is on for the user, and goes straight to the section when only one is. Keep `drawTabs`' behaviour and the web smoke's nav checks, updated for the new place.
 
-### 9. Podcast and audiobook dashboards on the Android phone (slice 1 built)
+### 9. ~~Podcast and audiobook dashboards on the Android phone~~ (built: slice 1 in #178, slice 2 in this PR; the web app remains)
 
 **Asked (later the same evening):** dashboards for podcasts and audiobooks in the phone app, a podcast search, and popular podcasts by category, with the categories each user picks.
 
@@ -78,7 +78,14 @@ Each item says what was asked, what exists today, and the shape of the work, so 
 - **Popular rows.** The Podcasts screen's Popular tab shows a "Popular in <category>" row for each pick, in the order picked, up to 20 shows each from Apple's top podcasts chart for that genre (`GET /api/v1/podcasts/charts/{genre_id}`; the server fetches the chart once however many ask, keeps it 4 hours and keeps showing the last good one while Apple fails, and leaves out shows Apple marks explicit for a kids profile). Each show is one tap from subscribing, and then reads Subscribed and opens the show.
 - **Search on top.** A search box sits at the top of the Podcasts screen and searches Apple's directory by name through the server, as Add podcast already did, each result one tap from subscribing.
 
-**Still to build:** Continue listening (episodes part way) at the top of Podcasts, the audiobooks dashboard (Continue listening, Recently added, by author or series), and the same on the web app, which can share these routes.
+**Slice 2 (built, phone and server):**
+
+- **Podcasts dashboard.** One scrolling page in place of the tabs: the search box on top (with `podcasts.search` on), Continue listening, New episodes (the first five, then "All new episodes"), Your shows, then the Popular rows. An empty row is not drawn, nor a Popular row whose chart is empty.
+- **Continue listening.** `GET /api/v1/podcasts/continue`: the person's episodes part way through (a place saved, not played), only from shows they subscribe to, most recently listened first, at most 20, under the same rules as every podcast route (accounts and profiles only, nothing explicit for a kids profile). On the phone each card shows the episode's artwork, how far through it is and the time left, and one tap plays it from where it stopped.
+- **Subscribed comes from the server.** Search results now carry `subscribed` and `podcast_id` as Popular rows do. The phone's subscribe tracker (`music/PodcastSubscribing.kt`) keeps only what is running, errors, and a mark for a show subscribed since a row was loaded; every finished subscribe or unsubscribe moves a revision on, every row reloads, and the server's answer replaces the mark. Unsubscribe from a show page runs on the app's scope through the same tracker, so pressing Back or turning the phone mid-call no longer leaves the show marked Subscribed, and a slow subscribe answer that lands after an unsubscribe is overruled by the next reload.
+- **Audiobooks dashboard.** Continue listening, Recently added, then a row for each of the library's biggest series and authors (up to three of each, two books or more), with All books (the full grid and its sorts) one button away. Built from the existing routes: one `books?sort=added&limit=20` call gives Recently added and the library's series and authors with their counts, and each series or author row is one capped call (`author=` or `series=`, `limit=20`). No new server route.
+
+**Still to build:** the same dashboards on the web app, which can share these routes. Android Auto's Continue listening could read `/podcasts/continue` instead of filtering episodes on the phone.
 
 ## Asked for earlier (Pete, 2026-11-03)
 

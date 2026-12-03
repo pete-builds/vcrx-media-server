@@ -3,6 +3,7 @@ package io.github.pete_builds.vcrx.mobile.music
 import io.github.pete_builds.vcrx.mobile.net.PodcastEpisode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -35,6 +36,17 @@ class PodcastPlaybackTest {
         assertEquals(61_500L, PodcastPlayback.startPositionMs(e))
         assertEquals(0L, PodcastPlayback.startPositionMs(e.copy(played = true)))
         assertEquals(0L, PodcastPlayback.startPositionMs(e.copy(positionSeconds = 0.0)))
+    }
+
+    @Test
+    fun progressBarOnlyForAnEpisodePartWay() {
+        val e = PodcastEpisode(1, durationSeconds = 600, positionSeconds = 150.0)
+        assertEquals(0.25f, PodcastPlayback.progress(e)!!, 0.0001f)
+        assertNull("played", PodcastPlayback.progress(e.copy(played = true)))
+        assertNull("not started", PodcastPlayback.progress(e.copy(positionSeconds = 0.0)))
+        assertNull("length unknown", PodcastPlayback.progress(e.copy(durationSeconds = null)))
+        assertNull("length zero", PodcastPlayback.progress(e.copy(durationSeconds = 0)))
+        assertEquals("a place past the feed's length stays full", 1f, PodcastPlayback.progress(e.copy(positionSeconds = 900.0))!!, 0f)
     }
 
     @Test

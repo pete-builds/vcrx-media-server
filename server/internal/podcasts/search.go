@@ -20,13 +20,16 @@ func bytesReader(b []byte) io.Reader { return bytes.NewReader(b) }
 var ErrSearchOff = errors.New("podcast search is off")
 
 // SearchResult is a show found in Apple's directory. No artwork: a client
-// would have to load it from Apple.
+// would have to load it from Apple. PodcastID is the viewer's own
+// subscription to it, when they have one, as on a Popular row.
 type SearchResult struct {
-	Title    string `json:"title"`
-	Author   string `json:"author"`
-	FeedURL  string `json:"feed_url"`
-	Genre    string `json:"genre"`
-	Explicit bool   `json:"explicit"`
+	Title      string `json:"title"`
+	Author     string `json:"author"`
+	FeedURL    string `json:"feed_url"`
+	Genre      string `json:"genre"`
+	Explicit   bool   `json:"explicit"`
+	Subscribed bool   `json:"subscribed"`
+	PodcastID  int64  `json:"podcast_id,omitempty"`
 }
 
 // SearchDirectory asks the iTunes Search API for podcasts matching term.
@@ -82,10 +85,18 @@ func (s *Service) SearchDirectory(ctx context.Context, v Viewer, term string) ([
 		all = append(all, SearchResult{Title: clip(clean(r.CollectionName), maxTitle), Author: clip(clean(r.ArtistName), maxTitle),
 			FeedURL: feed, Genre: clip(clean(r.PrimaryGenreName), 100), Explicit: ex})
 	}
+	// Marked the way a Popular row is: by the feed URL as Subscribe stores it.
+	subs, err := s.Store.SubscribedFeeds(ctx, v)
+	if err != nil {
+		return nil, err
+	}
 	out := []SearchResult{}
 	for _, r := range all {
 		if r.Explicit && v.NoExplicit {
 			continue
+		}
+		if id, ok := subs[r.FeedURL]; ok {
+			r.Subscribed, r.PodcastID = true, id
 		}
 		out = append(out, r)
 	}

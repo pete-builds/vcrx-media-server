@@ -408,6 +408,21 @@ func (s *Store) NewEpisodes(ctx context.Context, v Viewer, limit int) ([]Episode
 	return s.scanEpisodes(rows)
 }
 
+// ContinueRow is the most episodes Continue listening holds.
+const ContinueRow = 20
+
+// ContinueEpisodes are the episodes the viewer is part way through (a place
+// saved, not played) across their shows, most recently listened first.
+func (s *Store) ContinueEpisodes(ctx context.Context, v Viewer, limit int) ([]EpisodeView, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+episodeCols+s.episodeFrom(v)+`
+		AND COALESCE(st.played, 0) = 0 AND COALESCE(st.position_seconds, 0) > 0
+		ORDER BY st.updated_at DESC, e.id DESC LIMIT ?`, v.UserID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.scanEpisodes(rows)
+}
+
 // Episode is one episode the viewer may see.
 func (s *Store) Episode(ctx context.Context, v Viewer, id int64) (EpisodeView, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT `+episodeCols+s.episodeFrom(v)+` AND e.id = ?`, v.UserID, id)

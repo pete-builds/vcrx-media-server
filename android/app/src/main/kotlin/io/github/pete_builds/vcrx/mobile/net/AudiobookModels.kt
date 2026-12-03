@@ -75,7 +75,17 @@ data class AudiobookDetail(
 )
 
 @Serializable
-data class AudiobookPage(val books: List<AudiobookBook> = emptyList(), val total: Int = 0)
+data class AudiobookPage(
+    val books: List<AudiobookBook> = emptyList(),
+    val total: Int = 0,
+    /** The library's authors and series with how many books each, for its dashboard rows. */
+    val authors: List<AudiobookFacet> = emptyList(),
+    val series: List<AudiobookFacet> = emptyList(),
+)
+
+/** An author or series of an audiobook library, and how many books it has there. */
+@Serializable
+data class AudiobookFacet(val name: String = "", val count: Int = 0)
 
 @Serializable
 data class AudiobookContinue(val books: List<AudiobookBook> = emptyList())

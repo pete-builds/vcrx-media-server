@@ -31,11 +31,11 @@ object PodcastCharts {
     fun toggle(picked: List<Int>, id: Int): List<Int> = if (id in picked) picked - id else picked + id
 
     /**
-     * The person's show id for a chart show, if they subscribe to it: from the server's
-     * answer, or from a subscription made on this screen since ([subscribedHere], by feed URL).
+     * The person's show id in the server's answer for a chart show or search result, if
+     * it says they subscribe ([PodcastSubscribing.State.subscribedId] adds what was
+     * subscribed on the phone since that answer).
      */
-    fun subscribedId(show: PodcastChartShow, subscribedHere: Map<String, Long>): Long? =
-        subscribedHere[show.feedUrl] ?: show.podcastId?.takeIf { show.subscribed && it > 0 }
+    fun serverId(subscribed: Boolean, podcastId: Long?): Long? = podcastId?.takeIf { subscribed && it > 0 }
 
     /** The line under a show's title: its author, and Explicit when Apple marks it. */
     fun note(show: PodcastChartShow): String = listOfNotNull(show.author.takeIf { it.isNotBlank() }, "Explicit".takeIf { show.explicit }).joinToString(" · ")
@@ -46,9 +46,11 @@ object PodcastCharts {
      */
     fun <T> eachFeedOnce(items: List<T>, feed: (T) -> String): List<T> = items.filter { feed(it).isNotBlank() }.distinctBy(feed)
 
-    /** Whether a tap on Subscribe starts a subscription: not while one to that feed runs, nor once subscribed. */
-    fun canStartSubscribe(feedUrl: String, pending: Set<String>, done: Set<String>): Boolean =
-        feedUrl.isNotBlank() && feedUrl !in pending && feedUrl !in done
+    /**
+     * Whether a tap on Subscribe starts a subscription: not for a blank feed, nor while
+     * one to that feed runs. A show already subscribed offers no Subscribe at all.
+     */
+    fun canStartSubscribe(feedUrl: String, pending: Set<String>): Boolean = feedUrl.isNotBlank() && feedUrl !in pending
 
     /**
      * The screen's one copy of the person's categories: the first-open picker and the

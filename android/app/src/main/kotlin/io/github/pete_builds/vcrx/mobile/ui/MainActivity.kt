@@ -95,6 +95,7 @@ private object Routes {
     const val MUSIC = "music"
     const val IPTV = "iptv"
     const val AUDIOBOOKS = "audiobooks"
+    const val AUDIOBOOKS_ALL = "audiobooks/all/{id}"
     const val PODCASTS = "podcasts"
     const val PODCAST_ADD = "podcasts/add"
     const val LIVE_MUSIC = "lma"
@@ -299,7 +300,10 @@ private fun App(openRequest: String?, consumed: () -> Unit) {
                 }
                 composable(Routes.MUSIC) { MusicScreen(onAlbum = { nav.navigate("album/$it") }, onArtist = { nav.navigate("artist/$it") }) }
                 composable(Routes.IPTV) { IptvScreen() }
-                composable(Routes.AUDIOBOOKS) { AudiobooksScreen(onBook = { nav.navigate("book/$it") }) }
+                composable(Routes.AUDIOBOOKS) { AudiobooksScreen(onBook = { nav.navigate("book/$it") }, onAll = { nav.navigate("audiobooks/all/$it") }) }
+                composable(Routes.AUDIOBOOKS_ALL, listOf(navArgument("id") { type = NavType.LongType })) {
+                    AllBooksScreen(it.arguments?.getLong("id") ?: 0, onBook = { id -> nav.navigate("book/$id") })
+                }
                 composable(Routes.PODCASTS) {
                     PodcastsScreen(onShow = { nav.navigate("show/$it") }, onAdd = { nav.navigate(Routes.PODCAST_ADD) }, remote = remote, onPlaying = openPlaying)
                 }
@@ -355,5 +359,6 @@ private fun titleFor(route: String?, tabs: List<Tab>): String = when (route) {
     Routes.SETTINGS -> "Settings"
     Routes.NOW_PLAYING -> "Now playing"
     Routes.PODCAST_ADD -> "Add a podcast"
+    Routes.AUDIOBOOKS_ALL -> "All books"
     else -> tabs.firstOrNull { it.route == route }?.label ?: ""
 }

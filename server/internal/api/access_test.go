@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -164,6 +166,11 @@ type probe struct {
 	// instead of the 404, with status: a recorded refusal such as on_loan.
 	status  int
 	refusal string
+	// prep, when set, runs before the call in both phases: state the call
+	// reads that the restricted friend could no longer write for themselves.
+	// What it returns runs after the call and puts things back, so no other
+	// probe sees the state.
+	prep func() (restore func())
 }
 
 var routeParam = regexp.MustCompile(`\{[a-z_]+\}`)
@@ -187,6 +194,10 @@ func (p probe) query(q string) probe       { p.path += "?" + q; return p }
 func (p probe) ownedBy(tok string) probe   { p.owner = tok; return p }
 func (p probe) hides(text ...string) probe { p.list = text; return p }
 func (p probe) past(text string) probe     { p.pastPolicy = text; return p }
+func (p probe) after(prep func() func()) probe {
+	p.prep = prep
+	return p
+}
 func (p probe) refused(status int, code string) probe {
 	p.status, p.refusal = status, code
 	return p
@@ -594,6 +605,39 @@ func (w *walkFixture) subscribePodcasts() {
 	w.pods.podcast, w.pods.episode = w.pods.subscribe(w.t, w.fixture, w.friendTok, w.pods.explicitURL)
 }
 
+// partWay puts the friend part way through the explicit show's episode,
+// and returns what puts their place back as it was.
+func (w *walkFixture) partWay() func() {
+	w.t.Helper()
+	var pos float64
+	var played bool
+	var updated int64
+	err := w.db.QueryRow(`SELECT position_seconds, played, updated_at FROM podcast_episode_state WHERE user_id = ? AND episode_id = ?`,
+		w.friendID, w.pods.episode).Scan(&pos, &played, &updated)
+	had := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		w.t.Fatal(err)
+	}
+	if _, err := w.db.Exec(`INSERT INTO podcast_episode_state (user_id, episode_id, position_seconds, played, updated_at) VALUES (?, ?, 42, 0, ?)
+		ON CONFLICT (user_id, episode_id) DO UPDATE SET position_seconds = 42, played = 0, updated_at = excluded.updated_at`,
+		w.friendID, w.pods.episode, time.Now().UnixMilli()); err != nil {
+		w.t.Fatal(err)
+	}
+	return func() {
+		w.t.Helper()
+		var err error
+		if had {
+			_, err = w.db.Exec(`UPDATE podcast_episode_state SET position_seconds = ?, played = ?, updated_at = ? WHERE user_id = ? AND episode_id = ?`,
+				pos, played, updated, w.friendID, w.pods.episode)
+		} else {
+			_, err = w.db.Exec(`DELETE FROM podcast_episode_state WHERE user_id = ? AND episode_id = ?`, w.friendID, w.pods.episode)
+		}
+		if err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
 // podcastProbes cover podcasts, for accounts and profiles (invited devices and
 // linked servers are refused every podcast route, checked in the walk). The
 // restricted friend's ceiling is under R, which hides a show marked explicit:
@@ -606,6 +650,10 @@ func (w *walkFixture) podcastProbes() []probe {
 	return []probe{
 		at("GET /api/v1/podcasts").hides(h.explicitTitle),
 		at("GET /api/v1/podcasts/new").hides(h.epTitle),
+		// The friend's place in the episode, written straight to the database
+		// for each call and put back after: the restricted friend can no
+		// longer save one.
+		at("GET /api/v1/podcasts/continue").hides(h.epTitle).after(w.partWay),
 		at("GET /api/v1/podcasts/search").query("q=walk").hides(h.explicitTitle),
 		at("GET /api/v1/podcasts/charts/{genre_id}", 1303).hides(h.explicitTitle),
 		at("GET /api/v1/podcasts/opml").hides(h.explicitTitle),
@@ -999,6 +1047,9 @@ func accessWalk(t *testing.T, kind string) {
 	checkCoverage(t, w.srv.Routes(), ps, kind)
 
 	call := func(p probe, tok string) resp {
+		if p.prep != nil {
+			defer p.prep()()
+		}
 		return w.do(p.method(), p.path, tok, p.body)
 	}
 	label := func(p probe) string {

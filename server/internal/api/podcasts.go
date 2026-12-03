@@ -29,6 +29,7 @@ func (s *Server) podcastRoutes() []route {
 		{"GET", "/api/v1/podcasts", accounts, s.podcastList},
 		{"POST", "/api/v1/podcasts", accounts, s.podcastSubscribe},
 		{"GET", "/api/v1/podcasts/new", accounts, s.podcastNew},
+		{"GET", "/api/v1/podcasts/continue", accounts, s.podcastContinue},
 		{"GET", "/api/v1/podcasts/search", accounts, s.podcastSearch},
 		{"GET", "/api/v1/podcasts/categories", accounts, s.podcastCategories},
 		{"PUT", "/api/v1/podcasts/categories", accounts, s.podcastSetCategories},
@@ -141,6 +142,21 @@ func (s *Server) podcastNew(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := min(max(queryInt(r, "limit", 50), 1), 200)
 	eps, err := s.Podcasts.Service.Store.NewEpisodes(r.Context(), podcastViewer(r), limit)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"episodes": eps})
+}
+
+// podcastContinue is Continue listening: the caller's episodes part way
+// through, from the shows they subscribe to, most recently listened first.
+func (s *Server) podcastContinue(w http.ResponseWriter, r *http.Request) {
+	if !s.podcastGate(w) {
+		return
+	}
+	limit := min(max(queryInt(r, "limit", podcasts.ContinueRow), 1), podcasts.ContinueRow)
+	eps, err := s.Podcasts.Service.Store.ContinueEpisodes(r.Context(), podcastViewer(r), limit)
 	if err != nil {
 		s.internal(w, r, err)
 		return
