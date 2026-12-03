@@ -196,6 +196,23 @@ func TestAudiobookProgress(t *testing.T) {
 	if list.Total != 1 || list.Books[0].ID != ids.m4b {
 		t.Errorf("author filter: %+v", list)
 	}
+	// facets=0, a dashboard's row: the same books and total, without the
+	// library's author and series lists (sent as empty lists, not null).
+	fr := f.do("GET", fmt.Sprintf("/api/v1/audiobooks/libraries/%d/books?author=A.%%20Author&facets=0", ids.library), f.adminTok, nil)
+	if !strings.Contains(string(fr.body), `"authors":[]`) || !strings.Contains(string(fr.body), `"series":[]`) {
+		t.Errorf("facets=0 still sends the lists: %s", fr.body)
+	}
+	list = audiobook.BookList{}
+	fr.json(t, &list)
+	if list.Total != 1 || len(list.Books) != 1 || list.Books[0].ID != ids.m4b {
+		t.Errorf("facets=0 changed the books: %+v", list)
+	}
+	// Anything else keeps them.
+	list = audiobook.BookList{}
+	f.do("GET", fmt.Sprintf("/api/v1/audiobooks/libraries/%d/books?facets=1", ids.library), f.adminTok, nil).json(t, &list)
+	if len(list.Authors) != 2 {
+		t.Errorf("facets=1 lost the author list: %+v", list.Authors)
+	}
 	// Past the end is the end, and finished.
 	f.do("PUT", path, f.adminTok, map[string]any{"position_s": 9999}).json(t, &p)
 	if !p.Finished || p.PositionS != d.DurationS {

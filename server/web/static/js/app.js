@@ -18,7 +18,7 @@ import { setupView } from "./views/setup.js";
 import { searchSuggest } from "./suggest.js";
 import { installShortcuts } from "./shortcuts.js";
 import { musicLibraryView, musicArtistView, musicAlbumView } from "./views/music.js";
-import { audiobookLibraryView, audiobookView } from "./views/audiobooks.js";
+import { audiobookLibraryView, audiobookAllView, audiobookView } from "./views/audiobooks.js";
 import { podcastsView, podcastShowView } from "./views/podcasts.js";
 import { lmaView, lmaArtistView, lmaShowView } from "./views/lma.js";
 import { installMusicPlayer, clear as clearMusic } from "./music/player.js";
@@ -50,6 +50,7 @@ const routes = [
   [/^\/music\/artist\/(\d+)$/, () => musicArtistView],
   [/^\/music\/album\/(\d+)$/, () => musicAlbumView],
   [/^\/audiobooks\/(\d+)$/, () => audiobookLibraryView],
+  [/^\/audiobooks\/(\d+)\/all$/, () => audiobookAllView],
   [/^\/audiobooks\/book\/(\d+)$/, () => audiobookView],
   [/^\/podcasts$/, () => podcastsView],
   [/^\/podcasts\/show\/(\d+)$/, () => podcastShowView],

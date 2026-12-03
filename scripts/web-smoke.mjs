@@ -17,7 +17,8 @@
 // not print or decode to its invite, whose borrower sees more than the one
 // title or cannot play it, whose owner can still play it, or whose borrower
 // is not told "Be kind, rewind." when it comes back, or music that stops when
-// the page changes; and, given a second dev server, a friend's server that
+// the page changes, or a podcast or audiobook dashboard missing a row, a
+// Popular subscribe that does not stick, or a search sent twice; and, given a second dev server, a friend's server that
 // does not link, badge its titles on Home, play through this one, or leave
 // Home when unlinked.
 //
@@ -242,10 +243,13 @@ async function main() {
       [`/music/artist/${ids.artist}`, ".music-head h1"],
       ["/search?q=tide", ".music-results .tracklist .track"],
     ] : []),
-    // Audiobooks: the library's covers and filters, and a book's chapters.
+    // Audiobooks: the library's dashboard, all its covers and filters, and a book's chapters.
     ...(ids.books ? [
-      [`/audiobooks/${ids.books}`, ".book-grid .book-card"],
-      [`/audiobooks/${ids.books}?sort=author&state=unplayed`, ".book-filters select"],
+      [`/audiobooks/${ids.books}`, ".books-dashboard .row .book-card"],
+      [`/audiobooks/${ids.books}/all`, ".book-grid .book-card"],
+      [`/audiobooks/${ids.books}/all?sort=author&state=unplayed`, ".book-filters select"],
+      // An address from before the dashboard, with filters, still opens the grid.
+      [`/audiobooks/${ids.books}?series=Sample%20Series`, ".book-grid .book-card"],
       [`/audiobooks/book/${ids.m4b}`, ".chapters .track .track-btn"],
       [`/audiobooks/book/${ids.mp3Book}`, ".music-facts dd a"],
     ] : []),
@@ -687,7 +691,10 @@ async function main() {
 
   await music(s, evaluate, press, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
   await audiobooks(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
+  const net = interceptor(s, (fn) => listeners.push((m) => { if (m.sessionId === sessionId) fn(m); }));
+  await audiobookDashboard(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] }, net);
   await podcasts(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
+  await podcastDashboard(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] }, net);
   await liveMusicArchive(s, evaluate, ids, { reset: () => { exceptions = []; }, first: () => exceptions[0] });
   // Extras: Harbor Lights has a -trailer file and two extras folders, and Quiet
   // Street a theme.mp3 (scripts/dev-server.sh). None may become a title of its
@@ -1400,8 +1407,8 @@ async function podcasts(s, evaluate, ids, ex) {
 
   // The Podcasts page lists the show, with its unplayed count.
   await s("Page.navigate", { url: `${base}/#/podcasts` });
-  const page = await evaluate(`${wait(`document.querySelector(".podcast-grid .podcast-card")`)}
-    const c = document.querySelector('.podcast-grid .podcast-card[data-podcast="${showId}"]');
+  const page = await evaluate(`${wait(`document.querySelector('[data-row="shows"] .podcast-card')`)}
+    const c = document.querySelector('[data-row="shows"] .podcast-card[data-podcast="${showId}"]');
     return { card: !!c, badge: c && c.querySelector(".podcast-unplayed") ? c.querySelector(".podcast-unplayed").textContent : "",
       nav: [...document.querySelectorAll("#nav-more-menu a")].some((a) => a.getAttribute("href") === "#/podcasts") &&
         ![...document.querySelectorAll("#nav a")].some((a) => a.getAttribute("href") === "#/podcasts") };`);
@@ -1412,6 +1419,460 @@ async function podcasts(s, evaluate, ids, ex) {
   await evaluate(`const b = document.querySelector("#music-bar .mb-btn[aria-label^='Stop']"); if (b) b.click();
     await new Promise((r) => setTimeout(r, 500));`);
   if (ex.first()) fail("podcasts", `threw: ${ex.first()}`);
+}
+
+// interceptor answers the page's requests in flight, through the Fetch
+// domain: intercept(pattern, stage, handler) hands each matching request,
+// paused, to handler; stopIntercepting() lets everything through again.
+// onEvent registers a listener for the page's CDP events. Made once, so two
+// checks never both answer one paused request.
+function interceptor(s, onEvent) {
+  let paused = null;
+  onEvent(async (m) => {
+    if (m.method !== "Fetch.requestPaused") return;
+    try {
+      if (paused) await paused(m.params);
+      else await s("Fetch.continueRequest", { requestId: m.params.requestId });
+    } catch { /* the page went away */ }
+  });
+  const fulfill = (p, code, body, headers = [{ name: "Content-Type", value: "application/json" }]) => s("Fetch.fulfillRequest",
+    { requestId: p.requestId, responseCode: code, responseHeaders: headers, body: Buffer.from(JSON.stringify(body)).toString("base64") });
+  return {
+    async intercept(urlPattern, requestStage, handler) {
+      paused = handler;
+      await s("Fetch.enable", { patterns: [{ urlPattern, requestStage }] });
+    },
+    async stopIntercepting() {
+      await s("Fetch.disable");
+      paused = null;
+    },
+    fulfill,
+    // rewrite answers a paused response with its own JSON, changed by fn.
+    rewrite: (fn) => async (p) => {
+      const b = await s("Fetch.getResponseBody", { requestId: p.requestId });
+      const json = JSON.parse(b.base64Encoded ? Buffer.from(b.body, "base64").toString("utf8") : b.body);
+      await fulfill(p, p.responseStatusCode, fn(json, p), p.responseHeaders);
+    },
+  };
+}
+
+// freshPage loads the app anew at path: a new document, which asks for /me
+// again and has counted no requests yet. (A reload right after a hash change
+// can reload the page before the change, so it goes by way of about:blank.)
+async function freshPage(s, path) {
+  await s("Page.navigate", { url: "about:blank" });
+  await s("Page.navigate", { url: `${base}/#${path}` });
+  await sleep(300);
+}
+
+// The Podcasts dashboard, against the stand-in for Apple's directory that
+// "vcrx dev-feeds" serves (scripts/dev-server.sh: Tidewater Talk, Harbor
+// Radio Hour, which podcasts() above subscribed to, and the explicit Night
+// Ferry Confessions). The search box sits above Continue listening, New
+// episodes and Your shows, then Popular; the category picker shows on first
+// open (or from Categories) and saving Comedy draws "Popular in Comedy" with
+// Harbor Radio Hour already Subscribed; Subscribe on a Popular card, with a
+// real mouse click, subscribes, reads Subscribed and adds the show to Your
+// shows, and Subscribed opens it; search marks what the person subscribes to,
+// and subscribing from the results never searches again; a show unsubscribed
+// on its page reads Subscribe again on return; Continue listening resumes an
+// episode from where it stopped, and after a pause from the newer place, and
+// drops it once played to the end. New episodes lists five, then All (Daily
+// Tide brings eight); Skip on first open saves a choice of none; a chart that
+// failed says so and Try again draws it; an empty one draws no row. With
+// podcasts.search off (the /me answer
+// rewritten in flight) the page has no search, no Popular and asks nothing of
+// the categories, charts or search routes.
+async function podcastDashboard(s, evaluate, ids, ex, net) {
+  if (!ids.podcasts) return; // podcasts() above has failed already
+  const wait = (cond, n = 60) => `for (let i = 0; i < ${n} && !(${cond}); i++) await new Promise((r) => setTimeout(r, 150));`;
+  const where = "podcast dashboard";
+  console.log(where);
+  ex.reset();
+  const { intercept, stopIntercepting, fulfill, rewrite } = net;
+  // Daily Tide: eight recent episodes, not in the directory (dev-feeds), so
+  // there are more new episodes than the dashboard lists before "All".
+  const daily = new URL("/directory/9004.xml", process.env.VCRX_SMOKE_FEED || `http://127.0.0.1:${Number(new URL(base).port) + 1000}/feed.xml`).href;
+  const extras = ["Tidewater Talk", "Night Ferry Confessions", "Daily Tide"];
+  const unsubscribeExtras = `const { api } = await import("/js/api.js");
+    for (const p of (await api("/podcasts")).podcasts)
+      if (${JSON.stringify(extras)}.includes(p.title)) await api("/podcasts/shows/" + p.id, { method: "DELETE" });`;
+  const prep = await evaluate(`${unsubscribeExtras}
+    await api("/podcasts", { method: "POST", body: { url: ${JSON.stringify(daily)} } });
+    const newTotal = (await api("/podcasts/new?limit=50")).episodes.length;
+    const me = await api("/me");
+    const harbor = (await api("/podcasts")).podcasts.find((p) => p.title === "Harbor Radio Hour");
+    let ep = null;
+    if (harbor) {
+      // The newest episode part way (Continue listening), the other not started (New episodes).
+      const eps = (await api("/podcasts/shows/" + harbor.id)).episodes;
+      for (const e of eps) await api("/podcasts/episodes/" + e.id + "/played", { method: "PUT", body: { played: false } });
+      ep = eps[0];
+      await api("/podcasts/episodes/" + ep.id + "/progress", { method: "PUT", body: { position_seconds: 5 } });
+    }
+    return { search: !!me.podcast_search, harbor: harbor ? harbor.id : null, ep: ep ? ep.id : null, newTotal,
+      chosen: (await api("/podcasts/categories")).chosen };`);
+  if (!prep.search) {
+    fail(where, "podcasts.search is off on the dev server (scripts/dev-server.sh turns it on)");
+    return;
+  }
+  if (!prep.harbor) {
+    fail(where, "Harbor Radio Hour is not subscribed (podcasts() above subscribes to it)");
+    return;
+  }
+  // A fresh page, so its requests can be counted.
+  await freshPage(s, "/podcasts");
+  const first = await evaluate(`${wait(`document.querySelector('[data-row="shows"] .podcast-card') && document.querySelector(".podcast-popular-head")`)}
+    const page = document.querySelector(".podcasts-page");
+    const at = (sel) => { const e = page && page.querySelector(sel); return e ? [...page.querySelectorAll("*")].indexOf(e) : -1; };
+    return { order: [".podcast-search", '[data-row="continue"]', '[data-row="new"]', '[data-row="shows"]', ".podcast-popular-head"].map(at),
+      picker: !!document.querySelector(".podcast-categories"),
+      cont: [...document.querySelectorAll('[data-row="continue"] .podcast-continue')].map((b) => b.dataset.episode),
+      left: (document.querySelector('[data-row="continue"] .podcast-continue .faint') || {}).textContent || "",
+      newCount: document.querySelectorAll('[data-row="new"] .episode').length,
+      allNew: (document.querySelector('[data-row="new"] .podcast-all-new') || {}).textContent || "" };`);
+  if (first.order.some((i) => i < 0) || first.order.some((i, n) => n && i < first.order[n - 1])) {
+    fail(where, `sections missing or out of order (search, continue, new, shows, popular): ${JSON.stringify(first.order)}`);
+  }
+  if (!prep.chosen && !first.picker) fail(where, "the category picker did not show on first open");
+  if (!first.cont.includes(String(prep.ep))) fail(where, `Continue listening lists ${JSON.stringify(first.cont)}, not episode ${prep.ep}`);
+  if (!/left$/.test(first.left)) fail(where, `a Continue listening card says "${first.left}", not the time left`);
+  if (prep.newTotal <= 5) fail(where, `the server has ${prep.newTotal} new episodes; Daily Tide (dev-feeds) should bring more than five`);
+  if (first.newCount !== Math.min(5, prep.newTotal)) fail(where, `New episodes lists ${first.newCount} before All new episodes, not the first five`);
+  // The same rule as the page: at the load limit (50) there may be more, so no "All".
+  const wantAll = prep.newTotal >= 50 ? `The ${prep.newTotal} newest episodes` : `All ${prep.newTotal} new episodes`;
+  if (first.allNew !== wantAll) fail(where, `the button under New episodes reads "${first.allNew}", not "${wantAll}"`);
+  const allNew = await evaluate(`document.querySelector('[data-row="new"] .podcast-all-new')?.click();
+    ${wait(`document.querySelectorAll('[data-row="new"] .episode').length > 5`)}
+    return document.querySelectorAll('[data-row="new"] .episode').length;`);
+  if (allNew !== prep.newTotal) fail(where, `All new episodes lists ${allNew}, not the server's ${prep.newTotal}`);
+
+  // Skip on first open saves a choice of none, and the picker stays closed
+  // after a reload. Where categories were chosen already (a second run), the
+  // first open is played by answering GET /podcasts/categories with chosen
+  // false; Skip's PUT still reaches the server.
+  if (!first.picker) {
+    await intercept("*/api/v1/podcasts/categories", "Response",
+      rewrite((c, p) => (p.request.method === "GET" ? { ...c, picked: [], chosen: false } : c)));
+    await freshPage(s, "/podcasts");
+  }
+  const skipped = await evaluate(`${wait(`document.querySelector(".podcast-categories")`)}
+    const shown = !!document.querySelector(".podcast-categories");
+    const b = [...document.querySelectorAll(".podcast-categories button")].find((x) => x.textContent === "Skip");
+    if (!b) return { shown, skip: false };
+    b.click();
+    ${wait(`!document.querySelector(".podcast-categories")`)}
+    await new Promise((r) => setTimeout(r, 300));
+    return { shown, skip: true, closed: !document.querySelector(".podcast-categories") };`);
+  await stopIntercepting();
+  const afterSkip = await evaluate(`return (await (await fetch("/api/v1/podcasts/categories")).json());`);
+  if (!skipped.shown || !skipped.skip) fail(where, "no category picker with Skip on first open");
+  else if (!skipped.closed) fail(where, "Skip did not close the category picker");
+  if (!afterSkip.chosen || JSON.stringify(afterSkip.picked) !== "[]") fail(where, `after Skip the server has ${JSON.stringify({ picked: afterSkip.picked, chosen: afterSkip.chosen })}, not a choice of none`);
+  await freshPage(s, "/podcasts");
+  const reopened = await evaluate(`${wait(`document.querySelector(".podcast-popular-head")`)}
+    return { picker: !!document.querySelector(".podcast-categories"), choose: (document.querySelector(".podcast-choose") || {}).textContent || "" };`);
+  if (reopened.picker) fail(where, "after Skip the category picker opens again on reload");
+  if (reopened.choose !== "Choose categories") fail(where, `after Skip the Popular button reads "${reopened.choose}"`);
+
+  // Pick Comedy alone, from the picker on first open or from Categories.
+  const picked = await evaluate(`
+    if (!document.querySelector(".podcast-categories")) document.querySelector(".podcast-choose").click();
+    ${wait(`document.querySelector(".podcast-categories .toggle-chip")`)}
+    for (const c of document.querySelectorAll(".podcast-categories .toggle-chip"))
+      if ((c.getAttribute("aria-pressed") === "true") !== (c.textContent === "Comedy")) c.click();
+    [...document.querySelectorAll(".podcast-categories button")].find((b) => b.textContent === "Save").click();
+    ${wait(`!document.querySelector(".podcast-categories") && document.querySelector('[data-row="chart-1303"] .podcast-chart-card')`)}
+    const row = document.querySelector('[data-row="chart-1303"]');
+    const card = (t) => row && [...row.querySelectorAll(".podcast-chart-card")].find((c) => c.querySelector(".title").textContent === t);
+    const harbor = card("Harbor Radio Hour");
+    return { picker: !!document.querySelector(".podcast-categories"), title: row ? row.querySelector("h2").textContent : "",
+      titles: row ? [...row.querySelectorAll(".podcast-chart-card .title")].map((e) => e.textContent) : [],
+      harbor: harbor && harbor.querySelector(".podcast-subscribed") ? harbor.querySelector(".podcast-subscribed").getAttribute("href") : "",
+      saved: (await (await fetch("/api/v1/podcasts/categories")).json()).picked };`);
+  if (picked.picker) fail(where, "the category picker is still open after Save");
+  if (JSON.stringify(picked.saved) !== "[1303]") fail(where, `the server kept the categories ${JSON.stringify(picked.saved)}, not Comedy`);
+  if (picked.title !== "Popular in Comedy") fail(where, `the Popular row is titled "${picked.title}"`);
+  if (picked.titles.join("|") !== "Tidewater Talk|Harbor Radio Hour|Night Ferry Confessions") fail(where, `Popular in Comedy lists ${JSON.stringify(picked.titles)}`);
+  if (picked.harbor !== `#/podcasts/show/${prep.harbor}`) fail(where, `Harbor Radio Hour does not read Subscribed, linking to its show (${picked.harbor})`);
+
+  // Subscribe to Tidewater Talk from its Popular card with a real mouse click.
+  const btn = await evaluate(`
+    const card = [...document.querySelectorAll('[data-row="chart-1303"] .podcast-chart-card')].find((c) => c.querySelector(".title").textContent === "Tidewater Talk");
+    const b = card && card.querySelector(".podcast-subscribe");
+    if (!b) return null;
+    b.scrollIntoView({ block: "center" });
+    const r = b.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    return { x, y, hit: document.elementFromPoint(x, y)?.closest("button") === b };`);
+  if (!btn) {
+    fail(where, "Tidewater Talk's Popular card has no Subscribe button");
+    return;
+  }
+  if (!btn.hit) fail(where, "Tidewater Talk's Subscribe button is covered by something else");
+  await s("Input.dispatchMouseEvent", { type: "mouseMoved", x: btn.x, y: btn.y });
+  await s("Input.dispatchMouseEvent", { type: "mousePressed", x: btn.x, y: btn.y, button: "left", clickCount: 1 });
+  await s("Input.dispatchMouseEvent", { type: "mouseReleased", x: btn.x, y: btn.y, button: "left", clickCount: 1 });
+  const subbed = await evaluate(`
+    const card = () => [...document.querySelectorAll('[data-row="chart-1303"] .podcast-chart-card')].find((c) => c.querySelector(".title").textContent === "Tidewater Talk");
+    const mine = () => [...document.querySelectorAll('[data-row="shows"] .podcast-card .title')].map((e) => e.textContent);
+    ${wait(`card() && card().querySelector(".podcast-subscribed") && mine().includes("Tidewater Talk")`, 120)}
+    const link = card() && card().querySelector(".podcast-subscribed");
+    const server = (await (await fetch("/api/v1/podcasts")).json()).podcasts.find((p) => p.title === "Tidewater Talk");
+    return { href: link ? link.getAttribute("href") : "", mine: mine(), server: server ? server.id : null };`);
+  if (!subbed.server) fail(where, "Subscribe on the Popular card did not subscribe on the server");
+  if (subbed.href !== `#/podcasts/show/${subbed.server}`) fail(where, `the card reads "${subbed.href || "Subscribe"}", not Subscribed linking to show ${subbed.server}`);
+  if (!subbed.mine.includes("Tidewater Talk")) fail(where, `Your shows did not reload with the new show: ${JSON.stringify(subbed.mine)}`);
+
+  // Search: the server marks what the person subscribes to; subscribing from
+  // the results changes the label from the server's answer, and sends nothing
+  // to the directory again. The Popular card for the same show follows.
+  const searched = await evaluate(`
+    performance.clearResourceTimings();
+    const searches = () => performance.getEntriesByType("resource").filter((e) => e.name.includes("/api/v1/podcasts/search")).length;
+    const before = searches();
+    const input = document.querySelector(".podcast-search input");
+    input.value = "harbor";
+    input.form.requestSubmit();
+    ${wait(`document.querySelectorAll(".podcast-search-results li[data-feed]").length === 3`)}
+    const result = (t) => [...document.querySelectorAll(".podcast-search-results li[data-feed]")].find((li) => li.querySelector("strong").textContent === t);
+    const label = (t) => { const li = result(t); return !li ? "missing" : li.querySelector(".podcast-subscribed") ? "Subscribed" : li.querySelector(".podcast-subscribe") ? "Subscribe" : "?"; };
+    const marks = ["Tidewater Talk", "Harbor Radio Hour", "Night Ferry Confessions"].map(label);
+    const afterSearch = searches();
+    result("Night Ferry Confessions").querySelector(".podcast-subscribe").click();
+    ${wait(`label("Night Ferry Confessions") === "Subscribed"`, 120)}
+    await new Promise((r) => setTimeout(r, 600));
+    const popular = [...document.querySelectorAll('[data-row="chart-1303"] .podcast-chart-card')].find((c) => c.querySelector(".title").textContent === "Night Ferry Confessions");
+    return { marks, searched: afterSearch - before, after: searches() - afterSearch, night: label("Night Ferry Confessions"),
+      popular: !!(popular && popular.querySelector(".podcast-subscribed")) };`);
+  if (searched.marks.join("|") !== "Subscribed|Subscribed|Subscribe") fail(where, `search results read ${JSON.stringify(searched.marks)}`);
+  if (searched.searched !== 1) fail(where, `one search sent ${searched.searched} search requests`);
+  if (searched.night !== "Subscribed") fail(where, `subscribing from search left the result reading "${searched.night}"`);
+  if (searched.after !== 0) fail(where, `subscribing from search searched again (${searched.after} more requests)`);
+  if (!searched.popular) fail(where, "the Popular card of a show subscribed from search does not read Subscribed");
+
+  // Subscribed opens the show.
+  await evaluate(`[...document.querySelectorAll('[data-row="chart-1303"] .podcast-chart-card')].find((c) => c.querySelector(".title").textContent === "Tidewater Talk").querySelector(".podcast-subscribed").click();`);
+  const opened = await evaluate(`${wait(`location.hash.startsWith("#/podcasts/show/") && document.querySelector(".podcast-page h1")`)}
+    return { hash: location.hash, title: (document.querySelector(".podcast-page h1") || {}).textContent || "" };`);
+  if (opened.hash !== `#/podcasts/show/${subbed.server}` || opened.title !== "Tidewater Talk") fail(where, `Subscribed opened ${opened.hash} "${opened.title}"`);
+
+  // Unsubscribed elsewhere, the dashboard says so: the label is the server's.
+  await evaluate(`const { api } = await import("/js/api.js"); await api("/podcasts/shows/${subbed.server}", { method: "DELETE" });`);
+  await s("Page.navigate", { url: `${base}/#/podcasts` });
+  const back = await evaluate(`${wait(`document.querySelector('[data-row="chart-1303"] .podcast-chart-card')`)}
+    const card = [...document.querySelectorAll('[data-row="chart-1303"] .podcast-chart-card')].find((c) => c.querySelector(".title").textContent === "Tidewater Talk");
+    return { label: card ? (card.querySelector(".podcast-subscribe") ? "Subscribe" : "Subscribed") : "missing", picker: !!document.querySelector(".podcast-categories"),
+      text: document.getElementById("view").innerText,
+      mine: [...document.querySelectorAll('[data-row="shows"] .podcast-card .title')].map((e) => e.textContent) };`);
+  if (back.label !== "Subscribe") fail(where, `after unsubscribing, Tidewater Talk's Popular card reads "${back.label}"`);
+  if (back.mine.includes("Tidewater Talk")) fail(where, "after unsubscribing, Your shows still lists Tidewater Talk");
+  if (back.picker) fail(where, "the category picker shows again after categories were saved");
+  // The page check above may have seen only the first open, with the picker.
+  const backJunk = back.text.match(/\b(null|undefined|NaN)\b|\[object \w+\]/);
+  if (backJunk) fail(where, `with categories chosen the page shows "${backJunk[0]}" in "...${back.text.slice(Math.max(0, backJunk.index - 60), backJunk.index + 20).replace(/\s+/g, " ")}..."`);
+
+  // A chart Apple did not answer (502): the row says so with Try again, which
+  // draws it once the chart answers.
+  await intercept("*/api/v1/podcasts/charts/*", "Request",
+    (p) => fulfill(p, 502, { error: "chart_failed", message: "Apple's podcast charts did not answer. Try again later." }));
+  await freshPage(s, "/podcasts");
+  const failedChart = await evaluate(`${wait(`document.querySelector('.podcast-chart-slot[data-genre="1303"] .podcast-chart-failed button')`)}
+    const f = document.querySelector('.podcast-chart-slot[data-genre="1303"] .podcast-chart-failed');
+    return { text: f ? f.innerText : "", button: !!(f && f.querySelector("button")), row: !!document.querySelector('[data-row="chart-1303"]') };`);
+  await stopIntercepting();
+  const retried = await evaluate(`document.querySelector('.podcast-chart-slot[data-genre="1303"] .podcast-chart-failed button')?.click();
+    ${wait(`document.querySelector('[data-row="chart-1303"] .podcast-chart-card')`)}
+    return { row: !!document.querySelector('[data-row="chart-1303"] .podcast-chart-card'), failed: !!document.querySelector(".podcast-chart-failed") };`);
+  if (!/Popular in Comedy/.test(failedChart.text) || !/did not answer/.test(failedChart.text) || !failedChart.button || failedChart.row) {
+    fail(where, `a failed chart shows ${JSON.stringify(failedChart)}, not its message and Try again`);
+  }
+  if (!retried.row || retried.failed) fail(where, `Try again did not draw the chart: ${JSON.stringify(retried)}`);
+  // An empty chart draws no row at all.
+  await intercept("*/api/v1/podcasts/charts/*", "Request", (p) => fulfill(p, 200, { category: { id: 1303, name: "Comedy" }, shows: [] }));
+  await freshPage(s, "/podcasts");
+  const emptyChart = await evaluate(`${wait(`document.querySelector('.podcast-chart-slot[data-genre="1303"]') && !document.querySelector('.podcast-chart-slot [role="status"]')`)}
+    await new Promise((r) => setTimeout(r, 300));
+    const slot = document.querySelector('.podcast-chart-slot[data-genre="1303"]');
+    return { slot: !!slot, children: slot ? slot.children.length : -1, text: slot ? slot.innerText : "" };`);
+  await stopIntercepting();
+  if (!emptyChart.slot || emptyChart.children !== 0) fail(where, `an empty chart drew "${emptyChart.text.replace(/\s+/g, " ").slice(0, 120)}"`);
+  await freshPage(s, "/podcasts");
+
+  // A slow place lookup never overrides a newer choice: Continue listening
+  // is clicked while its place is held back in flight, then a new episode
+  // is played; when the place arrives, the new episode keeps playing.
+  await intercept("*/api/v1/podcasts/episodes/*/progress", "Request", async (p) => {
+    if (p.request.method === "GET") await sleep(1500);
+    await s("Fetch.continueRequest", { requestId: p.requestId });
+  });
+  const race = await evaluate(`const stop = document.querySelector("#music-bar .mb-btn[aria-label^='Stop']"); if (stop) stop.click();
+    ${wait(`document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]') && document.querySelector('[data-row="new"] .episode .episode-play')`)}
+    document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]').click();
+    await new Promise((r) => setTimeout(r, 200));
+    const b = document.querySelector('[data-row="new"] .episode');
+    b.querySelector(".episode-play").click();
+    await new Promise((r) => setTimeout(r, 2500));
+    return { want: b.dataset.episode, got: (document.getElementById("music-bar") || {}).dataset?.episode || null };`);
+  await stopIntercepting();
+  if (race.got !== race.want) fail(where, `a slow Continue listening lookup took over: the bar plays episode ${race.got}, not ${race.want} chosen after it`);
+  await evaluate(`const b = document.querySelector("#music-bar .mb-btn[aria-label^='Stop']"); if (b) b.click();
+    await new Promise((r) => setTimeout(r, 800));`);
+
+  // Continue listening resumes from where it stopped, with a real mouse click.
+  const cont = await evaluate(`${wait(`document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]')`)}
+    const b = document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]');
+    if (!b) return null;
+    b.scrollIntoView({ block: "center" });
+    const r = b.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 3;
+    return { x, y, hit: document.elementFromPoint(x, y)?.closest("button") === b };`);
+  if (!cont) fail(where, `no Continue listening card for episode ${prep.ep}`);
+  else {
+    if (!cont.hit) fail(where, "the Continue listening card is covered by something else");
+    await s("Input.dispatchMouseEvent", { type: "mouseMoved", x: cont.x, y: cont.y });
+    await s("Input.dispatchMouseEvent", { type: "mousePressed", x: cont.x, y: cont.y, button: "left", clickCount: 1 });
+    await s("Input.dispatchMouseEvent", { type: "mouseReleased", x: cont.x, y: cont.y, button: "left", clickCount: 1 });
+    const audio = `[...document.querySelectorAll("audio.mb-audio")].find((e) => e.getAttribute("src") && !e.paused)`;
+    // The first moment it plays: from 5 s, not from the start.
+    const resumed = await evaluate(`${wait(`(${audio})?.currentTime > 0.3`)}
+      const a = ${audio};
+      return { t: a ? a.currentTime : -1, episode: (document.getElementById("music-bar") || {}).dataset?.episode || null };`);
+    if (resumed.episode !== String(prep.ep) || !(resumed.t >= 4.5 && resumed.t < 9)) fail(where, `Continue listening played ${JSON.stringify(resumed)}, not episode ${prep.ep} from 5 s`);
+    // Paused further on, the same card resumes from the newer place, not the
+    // one the page loaded with, and shows it.
+    const card = `document.querySelector('[data-row="continue"] .podcast-continue[data-episode="${prep.ep}"]')`;
+    const later = await evaluate(`const p = await import("/js/music/player.js");
+      ${wait(`(${audio})?.currentTime > 7.5`, 80)}
+      const n = p.debug.saves.length;
+      document.querySelector("#music-bar .mb-play").click();
+      ${wait(`p.debug.saves.length > n`)}
+      const saved = p.debug.saves[p.debug.saves.length - 1];
+      await new Promise((r) => setTimeout(r, 300));
+      const c = ${card};
+      if (!c) return { saved: saved ? saved.position_s : -1, card: false };
+      c.scrollIntoView({ block: "center" });
+      const r = c.getBoundingClientRect();
+      return { saved: saved ? saved.position_s : -1, card: true, left: c.querySelector(".faint").textContent, x: r.left + r.width / 2, y: r.top + r.height / 3 };`);
+    if (!later.card) fail(where, "the Continue listening card left the row after a pause part way");
+    else {
+      if (later.left === first.left) fail(where, `after a pause at ${later.saved} s the card still says "${later.left}"`);
+      await s("Input.dispatchMouseEvent", { type: "mouseMoved", x: later.x, y: later.y });
+      await s("Input.dispatchMouseEvent", { type: "mousePressed", x: later.x, y: later.y, button: "left", clickCount: 1 });
+      await s("Input.dispatchMouseEvent", { type: "mouseReleased", x: later.x, y: later.y, button: "left", clickCount: 1 });
+      const again = await evaluate(`${wait(`(${audio})?.currentTime > 0.3`)}
+        const a = ${audio};
+        return a ? a.currentTime : -1;`);
+      if (!(later.saved > 7 && again >= later.saved - 0.5)) fail(where, `paused at ${later.saved} s, the same card played from ${again} s`);
+      // Played to its end, the episode leaves Continue listening.
+      const gone = await evaluate(`const a = ${audio};
+        // The episode is 15 s long; a converted stream may not know its length.
+        if (a) a.currentTime = Number.isFinite(a.duration) ? Math.max(0, a.duration - 0.4) : 14.6;
+        ${wait(`!${card}`, 80)}
+        return !${card};`);
+      if (!gone) fail(where, "an episode played to its end stays in Continue listening");
+      // Redrawing New episodes (All, then Fewer) does not bring it back.
+      const toggled = await evaluate(`const seen = [];
+        for (let i = 0; i < 2; i++) {
+          const b = document.querySelector('[data-row="new"] .podcast-all-new');
+          if (!b) break;
+          const label = b.textContent;
+          b.click();
+          ${wait(`document.querySelector('[data-row="new"] .podcast-all-new') && document.querySelector('[data-row="new"] .podcast-all-new').textContent !== label`)}
+          seen.push(!!${card});
+        }
+        return seen;`);
+      if (toggled.length !== 2 || toggled.some(Boolean)) fail(where, `after All and Fewer the finished episode is back in Continue listening: ${JSON.stringify(toggled)}`);
+    }
+    await evaluate(`const b = document.querySelector("#music-bar .mb-btn[aria-label^='Stop']"); if (b) b.click();
+      await new Promise((r) => setTimeout(r, 500));`);
+  }
+  await evaluate(unsubscribeExtras);
+  if (ex.first()) fail(where, `threw: ${ex.first()}`);
+
+  // podcasts.search off: the same page, with /me saying so.
+  console.log("podcast dashboard, search off");
+  ex.reset();
+  await intercept("*/api/v1/me", "Response", rewrite((me) => ({ ...me, podcast_search: false })));
+  // A new page, so the app asks for /me again.
+  await freshPage(s, "/podcasts");
+  const off = await evaluate(`${wait(`document.querySelector('[data-row="shows"] .podcast-card')`)}
+    await new Promise((r) => setTimeout(r, 800));
+    const asked = performance.getEntriesByType("resource").map((e) => e.name).filter((n) => /\\/api\\/v1\\/podcasts\\/(categories|charts|search)/.test(n));
+    const view = document.getElementById("view");
+    return { shows: !!document.querySelector('[data-row="shows"] .podcast-card'), search: !!document.querySelector(".podcast-search"),
+      popular: !!document.querySelector(".podcast-popular, .podcast-categories, .podcast-chart-card"), asked, feed: !!document.querySelector(".podcast-add input"),
+      error: !!document.querySelector("#view .error-box"), text: view ? view.innerText : "" };`);
+  await stopIntercepting();
+  if (!off.shows || !off.feed) fail(where, "with search off the page lost Your shows or the feed URL box");
+  if (off.search) fail(where, "with search off the page still shows the search box");
+  if (off.popular) fail(where, "with search off the page still shows Popular or the category picker");
+  if (off.asked.length) fail(where, `with search off the page still asked ${JSON.stringify(off.asked)}`);
+  if (off.error) fail(where, `with search off the page shows an error box: ${off.text.slice(0, 160)}`);
+  const junk = off.text.match(/\b(null|undefined|NaN)\b|\[object \w+\]/);
+  if (junk) fail(where, `with search off the page shows "${junk[0]}"`);
+  await s("Page.navigate", { url: `${base}/#/` });
+  if (ex.first()) fail(where, `with search off threw: ${ex.first()}`);
+}
+
+// An audiobook library's dashboard: Continue listening (the book in
+// progress), Recently added (every book, newest first), then a row for the
+// Sample Series in its order and one for B. Writer, both two books long, and
+// none for A. Author's one book; All books opens the full grid. Continue
+// listening asks this library's books in progress, not every library's. One
+// request brings the library's author and series lists; each series or author row
+// asks without them (facets=0), so the lists are not sent once per row.
+async function audiobookDashboard(s, evaluate, ids, ex, net) {
+  if (!ids.books || !ids.mp3Book) return; // audiobooks() above has failed already
+  const wait = (cond, n = 60) => `for (let i = 0; i < ${n} && !(${cond}); i++) await new Promise((r) => setTimeout(r, 150));`;
+  const where = "audiobook dashboard";
+  console.log(`${where} (#/audiobooks/${ids.books})`);
+  ex.reset();
+  const progress = (body) => evaluate(`const { api } = await import("/js/api.js");
+    await api("/audiobooks/books/${ids.mp3Book}/progress", { method: "PUT", body: ${JSON.stringify(body)} });`);
+  await progress({ position_s: 3 });
+  // A fresh page, so its requests can be counted.
+  await freshPage(s, `/audiobooks/${ids.books}`);
+  const dash = await evaluate(`${wait(`document.querySelector('[data-row="series:Sample Series"] .book-card') && document.querySelector('[data-row="author:B. Writer"] .book-card')`)}
+    await new Promise((r) => setTimeout(r, 300));
+    const titles = (key) => [...document.querySelectorAll('[data-row="' + key + '"] .book-card .title')].map((e) => e.textContent);
+    const asked = performance.getEntriesByType("resource").map((e) => e.name);
+    const books = asked.filter((n) => n.includes("/api/v1/audiobooks/libraries/${ids.books}/books"));
+    const rowQ = (n) => n.includes("facets=0") && !n.includes("state=");
+    return { text: document.getElementById("view").innerText, rows: [...document.querySelectorAll(".books-dashboard [data-row]")].map((r) => r.dataset.row + " " + r.querySelector("h2").textContent),
+      cont: titles("continue"), added: titles("added"), series: titles("series:Sample Series"), author: titles("author:B. Writer"),
+      all: (document.querySelector(".books-dashboard .books-all") || {}).getAttribute?.("href") || "",
+      full: books.filter((n) => !n.includes("facets=0")).length, light: books.filter(rowQ).length,
+      started: books.filter((n) => n.includes("state=in_progress") && n.includes("facets=0")).length,
+      across: asked.filter((n) => n.includes("/api/v1/audiobooks/continue")).length };`);
+  const wantRows = ["continue Continue listening", "added Recently added", "series:Sample Series Sample Series series", "author:B. Writer By B. Writer"];
+  if (dash.rows.join("|") !== wantRows.join("|")) fail(where, `rows are ${JSON.stringify(dash.rows)}`);
+  if (dash.cont.join("|") !== "First Steps") fail(where, `Continue listening lists ${JSON.stringify(dash.cont)}`);
+  if (dash.added.length !== 3) fail(where, `Recently added lists ${JSON.stringify(dash.added)}`);
+  if (dash.series.join("|") !== "First Steps|Second Steps") fail(where, `the series row lists ${JSON.stringify(dash.series)}, not the series in order`);
+  if (dash.author.length !== 2) fail(where, `B. Writer's row lists ${JSON.stringify(dash.author)}`);
+  if (dash.full !== 1 || dash.light !== 2) fail(where, `the dashboard asked for the author and series lists ${dash.full} times and without them ${dash.light} times (want 1 and 2)`);
+  // Continue listening asks this library's books in progress, so another library's books cannot crowd out this one's.
+  if (dash.started !== 1 || dash.across !== 0) fail(where, `Continue listening asked this library ${dash.started} times and every library ${dash.across} times (want 1 and 0)`);
+  if (dash.all !== `#/audiobooks/${ids.books}/all`) fail(where, `All books links to "${dash.all}"`);
+  const dashJunk = dash.text.match(/\b(null|undefined|NaN)\b|\[object \w+\]/);
+  if (dashJunk) fail(where, `shows "${dashJunk[0]}"`);
+  await s("Page.navigate", { url: `${base}/#/audiobooks/${ids.books}/all` });
+  const grid = await evaluate(`${wait(`document.querySelector(".book-grid .book-card")`)}
+    return { cards: document.querySelectorAll(".book-grid .book-card").length, crumb: (document.querySelector(".books-crumb a") || {}).getAttribute?.("href") || "" };`);
+  if (grid.cards !== 3) fail(where, `All books shows ${grid.cards} books`);
+  if (grid.crumb !== `#/audiobooks/${ids.books}`) fail(where, `All books does not link back to the dashboard (${grid.crumb})`);
+  // Continue listening failing (500) leaves its row out, and the rest of the page draws.
+  await net.intercept("*/api/v1/audiobooks/libraries/*/books?*state=in_progress*", "Request",
+    (p) => net.fulfill(p, 500, { error: "internal", message: "Something went wrong." }));
+  await freshPage(s, `/audiobooks/${ids.books}`);
+  const failedRow = await evaluate(`${wait(`document.querySelector('[data-row="added"] .book-card') || document.querySelector("#view .error-box")`)}
+    return { added: !!document.querySelector('[data-row="added"] .book-card'), cont: !!document.querySelector('[data-row="continue"]'),
+      error: !!document.querySelector("#view .error-box") };`);
+  await net.stopIntercepting();
+  if (!failedRow.added || failedRow.error || failedRow.cont) fail(where, `with Continue listening failing the page shows ${JSON.stringify(failedRow)}, not the other rows`);
+  await evaluate(`const { api } = await import("/js/api.js"); await api("/audiobooks/books/${ids.mp3Book}/finished", { method: "DELETE" });`);
+  if (ex.first()) fail(where, `threw: ${ex.first()}`);
 }
 
 // The Live Music Archive, against the invented band "vcrx dev-feeds" serves
@@ -2230,6 +2691,6 @@ if (failures.length) {
 }
 console.log("\nweb-smoke: every page, every playback path (HLS included), Continue Watching removal, search as you type, the shortcuts list, " +
   "the Home feature and rows, Customize Home, season tabs, the manifest and icons, the phone tab bar and Back, the History section, the trailer, extras and theme music, " +
-  "Skip Intro and Next Episode, the invite and pairing loop, lending a tape, music (playing across pages, gapless hand-over, Space), audiobooks (chapters, speed, saved place, Continue listening), " +
-  "podcasts (subscribe by URL, play through VCRX, speed, saved place), the Live Music Archive (search, a band's year, a show, a track through VCRX)" +
+  "Skip Intro and Next Episode, the invite and pairing loop, lending a tape, music (playing across pages, gapless hand-over, Space), audiobooks (chapters, speed, saved place, Continue listening, the dashboard), " +
+  "podcasts (subscribe by URL, play through VCRX, speed, saved place, the dashboard with search, Popular and search off), the Live Music Archive (search, a band's year, a show, a track through VCRX)" +
   (peer ? ", and linking, badging, playing and unlinking a friend's server" : "") + " passed");

@@ -198,6 +198,16 @@ if [ ! -d "$books" ]; then
   done
   printf '{"title":"First Steps","authors":["B. Writer"],"narrators":["R. Reader"],"series":["Sample Series #1"],"publishedYear":"2020","description":"An invented book in two parts."}\n' > "$steps/metadata.json"
 fi
+# The series' second book, one MP3, so the audiobooks dashboard has a series
+# and an author with two books each, which earns them a row. Checked on its
+# own, so a dev folder made before it gets it too.
+second="$books/B. Writer/Sample Series/02 - Second Steps"
+if [ ! -f "$second/01 Return.mp3" ]; then
+  mkdir -p "$second"
+  song "$second/01 Return.mp3" 12 "sine=frequency=550" libmp3lame -metadata title="Return" -metadata album="Second Steps" \
+    -metadata artist="B. Writer" -metadata track=1
+  printf '{"title":"Second Steps","authors":["B. Writer"],"narrators":["R. Reader"],"series":["Sample Series #2"],"publishedYear":"2021","description":"The invented series goes on, in one part."}\n' > "$second/metadata.json"
+fi
 
 # A season with a shared theme and shared end credits, for Skip Intro and
 # Skip Credits: a cold open of a different length in each episode, then the
@@ -384,6 +394,9 @@ libraries:
     scan_interval_minutes: 60
 podcasts:
   enabled: true
+  # Search and the Popular rows ask "vcrx dev-feeds" in place of Apple
+  # (VCRX_DEV_PODCAST_DIRECTORY below): three invented shows, nothing sent out.
+  search: true
   # Development only: the sample feed above, on loopback. A real server
   # leaves this out, and podcasts come from public addresses only.
   allow_hosts: ["127.0.0.1:$feed_port"]
@@ -399,6 +412,9 @@ YAML
 export VCRX_CONFIG_DIR="$dir/config" VCRX_CACHE_DIR="$dir/cache" VCRX_MEDIA_ROOTS="$media"
 export VCRX_BIND=127.0.0.1 VCRX_PORT="$port" VCRX_LOG_FORMAT="${VCRX_LOG_FORMAT:-text}"
 export VCRX_DEV_HOME_DATE="${VCRX_DEV_HOME_DATE:-2026-10-31}"
+# Podcast search and charts answer from "vcrx dev-feeds" (development builds
+# only), never from Apple.
+export VCRX_DEV_PODCAST_DIRECTORY="$feed_base"
 # Subtitle search answers from an offline stub with invented results, so
 # neither this script nor CI ever calls OpenSubtitles. 0 turns search off.
 export VCRX_OPENSUBTITLES_STUB="${VCRX_OPENSUBTITLES_STUB:-1}"

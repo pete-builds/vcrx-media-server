@@ -1,5 +1,6 @@
-// Audiobook pages: a library's books with author, series and progress
-// filters, and a book with its chapters. Playing a book hands it to the
+// Audiobook pages: a library's dashboard (Continue listening, Recently added,
+// its biggest series and authors), all its books with author, series and
+// progress filters, and a book with its chapters. Playing a book hands it to the
 // player in music/player.js, whose bar becomes a book player and keeps going
 // while these pages come and go.
 
@@ -8,6 +9,7 @@ import { h, clock, runtime, fadeImg, toast } from "../dom.js";
 import { state, go } from "../app.js";
 import { micon } from "../music/icons.js";
 import * as player from "../music/player.js";
+import { scroller } from "./home.js";
 
 const PAGE = 120;
 
@@ -46,9 +48,78 @@ const playing = (fn) => async () => {
   }
 };
 
-// audiobookLibraryView is a library's books, filtered by author, series or
+// How many books a dashboard row holds, and how many series rows and author
+// rows it shows at most (each needs two books or more).
+const ROW = 20;
+const GROUP_ROWS = 3;
+
+// groups are the dashboard's series rows, then its author rows: the biggest
+// first, then by name, two books or more each.
+function groups(series, authors, max = GROUP_ROWS) {
+  const top = (list, kind) => {
+    const seen = new Set();
+    return [...list].filter((f) => f.name && f.name.trim() && f.count >= 2)
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+      .filter((f) => !seen.has(f.name) && seen.add(f.name))
+      .slice(0, max)
+      .map((f) => ({ kind, name: f.name, title: kind === "series" ? `${f.name} series` : `By ${f.name}` }));
+  };
+  return [...top(series, "series"), ...top(authors, "author")];
+}
+
+// audiobookLibraryView is a library's dashboard, or, for an older address
+// that carries filters (#/audiobooks/3?series=...), all its books.
+export function audiobookLibraryView(args) {
+  const p = args.params;
+  if (["sort", "author", "series", "state"].some((k) => p.has(k))) return audiobookAllView(args);
+  return audiobookDashboardView(args);
+}
+
+// audiobookDashboardView is a library's front page: Continue listening (its
+// books in progress), Recently added, then a row for each of its biggest
+// series and authors, with All books one click away. Two requests draw the
+// page (the books in progress, and the newest with the library's author and
+// series lists); each series or author row is one more. Each is capped at ROW
+// books, and all but one leave the lists out (facets=0).
+async function audiobookDashboardView({ match }) {
+  const id = Number(match[1]);
+  const lib = state.libraries.find((l) => l.id === id);
+  const name = lib ? lib.name : "Audiobooks";
+  // Continue listening asks this library's books, so the row's limit counts
+  // only its books, not those of other audiobook libraries.
+  const [started, added] = await Promise.all([
+    // A failure here only leaves the row out.
+    api(`/audiobooks/libraries/${id}/books?state=in_progress&sort=recent&facets=0&limit=${ROW}`).catch(() => ({ books: [] })),
+    api(`/audiobooks/libraries/${id}/books?sort=added&limit=${ROW}`),
+  ]);
+  const all = `#/audiobooks/${id}/all`;
+  const row = (key, title, books, seeAll) => h("section", { class: "row books-row", "data-row": key, "aria-label": title },
+    h("div", { class: "row-head" }, h("h2", {}, title), seeAll ? h("a", { href: seeAll, "aria-label": `See all ${title}` }, "See all") : null),
+    scroller(h("div", { class: "strip books-strip" }, books.map(bookCard)), title));
+  const inProgress = started.books || [];
+  const rows = [];
+  if (inProgress.length) rows.push(row("continue", "Continue listening", inProgress));
+  if (added.books.length) rows.push(row("added", "Recently added", added.books, `${all}?sort=added`));
+  for (const g of groups(added.series, added.authors)) {
+    // Each row fills in on its own, and is left out if it comes back empty.
+    const slot = h("div", { class: "books-group-slot", "data-group": `${g.kind}:${g.name}` });
+    const q = new URLSearchParams({ sort: g.kind, limit: String(ROW), facets: "0", [g.kind]: g.name });
+    api(`/audiobooks/libraries/${id}/books?${q}`).then((r) => {
+      if (r.books.length) slot.replaceChildren(row(`${g.kind}:${g.name}`, g.title, r.books, `${all}?${new URLSearchParams({ [g.kind]: g.name, sort: g.kind })}`));
+    }, () => {});
+    rows.push(slot);
+  }
+  const el = h("div", { class: "music-page books-page books-dashboard" },
+    h("div", { class: "toolbar" }, h("h1", {}, name),
+      h("span", { class: "count" }, `${added.total} ${added.total === 1 ? "book" : "books"}`),
+      added.total ? h("a", { class: "btn btn-small books-all", href: all }, "All books") : null),
+    rows.length ? h("div", { class: "rows" }, rows) : h("div", { class: "empty" }, "No books here yet. Scan the library from Settings."));
+  return { el, title: name };
+}
+
+// audiobookAllView is all a library's books, filtered by author, series or
 // progress, in the order asked for. The choices live in the address.
-export async function audiobookLibraryView({ match, params }) {
+export async function audiobookAllView({ match, params }) {
   const id = Number(match[1]);
   const lib = state.libraries.find((l) => l.id === id);
   const sort = params.get("sort") || "title";
@@ -66,7 +137,7 @@ export async function audiobookLibraryView({ match, params }) {
     const q = new URLSearchParams({ sort, author, series, state: st, ...change });
     for (const [k, v] of [...q]) if (!v || (k === "sort" && v === "title")) q.delete(k);
     const s = q.toString();
-    return `/audiobooks/${id}${s ? "?" + s : ""}`;
+    return `/audiobooks/${id}/all${s ? "?" + s : ""}`;
   };
   const first = await api(query(0));
   const grid = h("div", { class: "grid music-grid book-grid" }, first.books.map(bookCard));
@@ -94,12 +165,13 @@ export async function audiobookLibraryView({ match, params }) {
     select("Progress", st, [["", "All books"], ["in_progress", "In progress"], ["unplayed", "Not started"], ["finished", "Finished"]], "state"));
   const filtered = author || series || st;
   const el = h("div", { class: "music-page books-page" },
-    h("div", { class: "toolbar" }, h("h1", {}, lib ? lib.name : "Audiobooks"),
+    h("p", { class: "books-crumb" }, h("a", { class: "link", href: `#/audiobooks/${id}` }, lib ? lib.name : "Audiobooks")),
+    h("div", { class: "toolbar" }, h("h1", {}, "All books"),
       h("span", { class: "count" }, `${first.total} ${first.total === 1 ? "book" : "books"}`)),
     filters,
     first.total ? grid : h("div", { class: "empty" }, filtered ? "No books match these filters." : "No books here yet. Scan the library from Settings."),
     more);
-  return { el, title: lib ? lib.name : "Audiobooks" };
+  return { el, title: `${lib ? lib.name : "Audiobooks"}: all books` };
 }
 
 // audiobookView is a book: cover, author, narrator, series, description,
@@ -107,7 +179,7 @@ export async function audiobookLibraryView({ match, params }) {
 export async function audiobookView({ match }) {
   const id = Number(match[1]);
   let b = await api(`/audiobooks/books/${id}`);
-  const libHref = (q) => `#/audiobooks/${b.library_id}?${new URLSearchParams(q)}`;
+  const libHref = (q) => `#/audiobooks/${b.library_id}/all?${new URLSearchParams(q)}`;
 
   const meta = [];
   if (b.duration_s) meta.push(b.duration_s < 60 ? `${Math.round(b.duration_s)} s` : runtime(b.duration_s * 1000));
