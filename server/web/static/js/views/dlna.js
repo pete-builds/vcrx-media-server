@@ -17,6 +17,9 @@ export async function dlnaTab(body) {
   // A refused save (a port in use) shows here until the next save works.
   let saveError = "";
   const draw = () => {
+    const portNote = () => (st.configured_port
+      ? `TCP, set here (${st.default_port} by default). `
+      : "TCP, the default (dlna.port in vcrx.yaml). ");
     const enabled = h("input", { type: "checkbox", name: "enabled", checked: st.enabled });
     const port = h("input", { type: "number", name: "port", min: 1024, max: 65535, step: 1, value: st.port, "aria-label": "DLNA port", class: "port" });
     const ticks = st.libraries.map((l) => ({ l, box: h("input", { type: "checkbox", name: `lib-${l.id}`, checked: l.shared }) }));
@@ -28,17 +31,23 @@ export async function dlnaTab(body) {
           kinds[l.kind] === l.name ? null : h("span", { class: "muted" }, ` (${kinds[l.kind] || l.kind})`)))
           : h("p", { class: "muted" }, "No libraries yet.")),
       h("div", { class: "when" }, h("label", { for: "dlna-port" }, "Port"), Object.assign(port, { id: "dlna-port" }),
-        h("span", { class: "muted dlna-port-note" }, st.configured_port
-          ? `TCP, set here (${st.default_port} by default). `
-          : `TCP, the default (dlna.port in vcrx.yaml). `,
-        `Discovery always uses UDP ${st.ssdp_port}, which DLNA fixes.`)),
+        h("span", { class: "muted dlna-port-note" }, portNote()),
+        h("span", { class: "muted" }, `Discovery always uses UDP ${st.ssdp_port}, which DLNA fixes.`)),
       h("div", { class: "dlna-actions" }, h("button", { class: "btn btn-primary", type: "submit" }, "Save"),
         st.configured_port ? h("button", { class: "btn dlna-use-default", type: "button" }, `Use the default port (${st.default_port})`) : null));
-    // The port as the page showed it: a save that leaves the field alone
-    // sends back exactly what was stored (0 is "follow dlna.port"), so an
-    // unrelated save never drops or adds an override. Only typing changes it,
-    // and Use the default port goes back to following vcrx.yaml.
-    const shown = port.value;
+    // What Save sends for the port. Left alone, the field sends back exactly
+    // what was stored (0 is "follow dlna.port"), so an unrelated save never
+    // drops or adds an override. Typing in it (edited) sends that number,
+    // even if it is the default. Use the default port only stages a reset
+    // (reset): nothing is sent until Save, which then sends 0.
+    let edited = false;
+    let reset = false;
+    const note = form.querySelector(".dlna-port-note");
+    port.addEventListener("input", () => {
+      edited = true;
+      reset = false;
+      note.textContent = "TCP, as typed here once saved. ";
+    });
     const save = async (portToSend) => {
       try {
         st = await api("/admin/dlna", { method: "PUT",
@@ -56,10 +65,22 @@ export async function dlnaTab(body) {
       draw();
     };
     const useDefault = form.querySelector(".dlna-use-default");
-    if (useDefault) useDefault.addEventListener("click", () => save(0));
+    if (useDefault) {
+      useDefault.addEventListener("click", () => {
+        reset = true;
+        edited = false;
+        port.value = String(st.default_port);
+        note.textContent = "TCP, will follow the default (dlna.port in vcrx.yaml) once saved. ";
+        useDefault.disabled = true;
+      });
+    }
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (port.value === shown) {
+      if (reset) {
+        await save(0);
+        return;
+      }
+      if (!edited) {
         await save(st.configured_port);
         return;
       }

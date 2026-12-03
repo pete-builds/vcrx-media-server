@@ -664,6 +664,7 @@ a.link:hover { text-decoration: underline; }
 .dlna-form .when { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .dlna-form .port { width: 7em; }
 .dlna-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.dlna dd code { overflow-wrap: anywhere; }
 .dlna-libraries { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; margin: 0; }
 .dlna .notice { border-left: 3px solid var(--accent); padding: 8px 12px; background: var(--surface); }
 .dlna .dlna-error { border-left-color: var(--bad); }
