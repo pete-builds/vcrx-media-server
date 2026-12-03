@@ -195,6 +195,10 @@ type BookQuery struct {
 	// State is in_progress, finished or unplayed; empty keeps every book.
 	State         string
 	Limit, Offset int
+	// NoFacets leaves out the library's author and series lists (sent
+	// empty), for a caller that already has them: a dashboard's row of one
+	// series or one author.
+	NoFacets bool
 }
 
 // BookList is a page of books with the library's authors and series, for
@@ -249,10 +253,13 @@ func (c *Catalog) Books(ctx context.Context, pol policy.Policy, userID, libraryI
 	if err != nil {
 		return nil, err
 	}
-	out := &BookList{Books: list}
+	out := &BookList{Books: list, Authors: []Facet{}, Series: []Facet{}}
 	if err := c.DB.QueryRowContext(ctx, `SELECT COUNT(*)`+bookFrom+` WHERE b.missing_since IS NULL AND `+where,
 		append([]any{userID}, args...)...).Scan(&out.Total); err != nil {
 		return nil, err
+	}
+	if q.NoFacets {
+		return out, nil
 	}
 	if out.Authors, err = c.facet(ctx, libraryID, "author", "MIN(author_sort) COLLATE NOCASE"); err != nil {
 		return nil, err

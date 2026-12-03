@@ -11,11 +11,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/pete-builds/vcrx-media-server/server/internal/podcasts"
 )
 
 // Development builds only (go build -tags vcrxdev, which scripts/dev-server.sh
@@ -38,6 +41,33 @@ func devHomeDate(log *slog.Logger) func() time.Time {
 	log.Warn("development build: Home's date is pinned", "date", v)
 	noon := d.Add(12 * time.Hour)
 	return func() time.Time { return noon }
+}
+
+// devPodcastDirectory points podcast search and the Popular rows at
+// VCRX_DEV_PODCAST_DIRECTORY, a loopback "vcrx dev-feeds" (see devDirectory),
+// in place of Apple, so they can be tried and the web smoke test can subscribe
+// from a Popular row without the internet. The server still reaches it only
+// because vcrx.yaml lists it in podcasts.allow_hosts.
+func devPodcastDirectory(s *podcasts.Service, log *slog.Logger) {
+	v := os.Getenv("VCRX_DEV_PODCAST_DIRECTORY")
+	if v == "" {
+		return
+	}
+	u, err := url.Parse(v)
+	if ip := net.ParseIP(hostOf(u)); err != nil || ip == nil || !ip.IsLoopback() {
+		log.Error("VCRX_DEV_PODCAST_DIRECTORY must be a loopback URL; using Apple", "value", v)
+		return
+	}
+	base := strings.TrimRight(v, "/")
+	s.SearchURL, s.ChartURL, s.LookupURL = base+"/search", base+"/us/rss/toppodcasts", base+"/lookup"
+	log.Warn("development build: podcast search and charts answer from a local stand-in for Apple", "url", base)
+}
+
+func hostOf(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // devCommand runs "vcrx dev-seed": a play history for the sample library, so
@@ -152,6 +182,7 @@ func devFeeds(dir, addr string) error {
 	mux := http.NewServeMux()
 	mux.Handle("/", http.FileServer(http.Dir(dir)))
 	devArchive(mux, filepath.Join(dir, "lma"))
+	devDirectory(mux, dir)
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	return srv.ListenAndServe()
 }
@@ -247,5 +278,130 @@ func devArchive(mux *http.ServeMux, dir string) {
 			return
 		}
 		http.ServeFile(w, r, filepath.Join(dir, file))
+	})
+}
+
+// devShow is an invented show in the stand-in podcast directory.
+type devShow struct {
+	id                   int64
+	title, author, genre string
+	explicit             bool
+	feed                 string // a path on dev-feeds; "" serves /directory/<id>.xml
+}
+
+// devShows is the stand-in directory: the sample feed scripts/dev-server.sh
+// writes (feed.xml, which the smoke test subscribes to by its URL), a second
+// show served from here, and one marked explicit, which a kids profile never sees.
+var devShows = []devShow{
+	{id: 9001, title: "Tidewater Talk", author: "Dev Harbor", genre: "Comedy"},
+	{id: 9002, title: "Harbor Radio Hour", author: "Dev Harbor", genre: "Arts", feed: "/feed.xml"},
+	{id: 9003, title: "Night Ferry Confessions", author: "Dev Harbor", genre: "Comedy", explicit: true},
+}
+
+// devDirectory answers like Apple's podcast directory for devShows: its
+// search (/search?term=), a genre's top podcasts chart
+// (/us/rss/toppodcasts/limit=N/genre=G/json, the same shows for every genre)
+// and its lookup by id (/lookup?id=), and serves each show's feed but the
+// sample one at /directory/<id>.xml, two recent episodes of the sample tones.
+func devDirectory(mux *http.ServeMux, dir string) {
+	// The episodes' lengths, for the feeds' enclosures: dev-server.sh made the files before this starts.
+	size := map[string]int64{}
+	for _, name := range []string{"episode-1.mp3", "episode-2.mp3"} {
+		if fi, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			size[name] = fi.Size()
+		}
+	}
+	origin := func(r *http.Request) string { return "http://" + r.Host }
+	result := func(r *http.Request, s devShow) map[string]any {
+		feed := s.feed
+		if feed == "" {
+			feed = fmt.Sprintf("/directory/%d.xml", s.id)
+		}
+		ex := "notExplicit"
+		if s.explicit {
+			ex = "explicit"
+		}
+		return map[string]any{"collectionId": s.id, "collectionName": s.title, "artistName": s.author, "feedUrl": origin(r) + feed,
+			"primaryGenreName": s.genre, "collectionExplicitness": ex}
+	}
+	answer := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	mux.HandleFunc("GET /search", func(w http.ResponseWriter, r *http.Request) {
+		term := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("term")))
+		out := []map[string]any{}
+		for _, s := range devShows {
+			if term != "" && strings.Contains(strings.ToLower(s.title+" "+s.author), term) {
+				out = append(out, result(r, s))
+			}
+		}
+		answer(w, map[string]any{"resultCount": len(out), "results": out})
+	})
+	mux.HandleFunc("GET /us/rss/toppodcasts/{limit}/{genre}/json", func(w http.ResponseWriter, r *http.Request) {
+		entries := []map[string]any{}
+		for _, s := range devShows {
+			entries = append(entries, map[string]any{"id": map[string]any{"attributes": map[string]any{"im:id": strconv.FormatInt(s.id, 10)}}})
+		}
+		answer(w, map[string]any{"feed": map[string]any{"entry": entries}})
+	})
+	mux.HandleFunc("GET /lookup", func(w http.ResponseWriter, r *http.Request) {
+		want := map[string]bool{}
+		for _, id := range strings.Split(r.URL.Query().Get("id"), ",") {
+			want[id] = true
+		}
+		out := []map[string]any{}
+		for _, s := range devShows {
+			if want[strconv.FormatInt(s.id, 10)] {
+				out = append(out, result(r, s))
+			}
+		}
+		answer(w, map[string]any{"resultCount": len(out), "results": out})
+	})
+	mux.HandleFunc("GET /directory/{file}", func(w http.ResponseWriter, r *http.Request) {
+		var show *devShow
+		for i := range devShows {
+			if devShows[i].feed == "" && r.PathValue("file") == fmt.Sprintf("%d.xml", devShows[i].id) {
+				show = &devShows[i]
+			}
+		}
+		if show == nil {
+			http.NotFound(w, r)
+			return
+		}
+		// Recent, so the episodes count as new.
+		now := time.Now().UTC()
+		explicit := "false"
+		if show.explicit {
+			explicit = "true"
+		}
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+<channel>
+<title>%[2]s</title>
+<link>https://podcast.example.com/%[3]d</link>
+<description>An invented show from the development stand-in for Apple's directory.</description>
+<itunes:author>%[4]s</itunes:author>
+<itunes:explicit>%[5]s</itunes:explicit>
+<itunes:image href="%[1]s/show.png"/>
+<item>
+  <title>%[2]s: Second Tide</title>
+  <guid isPermaLink="false">dev-%[3]d-2</guid>
+  <pubDate>%[8]s</pubDate>
+  <itunes:duration>0:15</itunes:duration>
+  <enclosure url="%[1]s/episode-2.mp3" type="audio/mpeg" length="%[6]d"/>
+</item>
+<item>
+  <title>%[2]s: First Tide</title>
+  <guid isPermaLink="false">dev-%[3]d-1</guid>
+  <pubDate>%[9]s</pubDate>
+  <itunes:duration>20</itunes:duration>
+  <enclosure url="%[1]s/episode-1.mp3" type="audio/mpeg" length="%[7]d"/>
+</item>
+</channel>
+</rss>
+`, origin(r), show.title, show.id, show.author, explicit, size["episode-2.mp3"], size["episode-1.mp3"],
+			now.Add(-2*time.Hour).Format(time.RFC1123Z), now.Add(-7*24*time.Hour).Format(time.RFC1123Z))
 	})
 }

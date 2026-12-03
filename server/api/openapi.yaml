@@ -2646,7 +2646,8 @@ paths:
       summary: >-
         An audiobook library's books, with the library's authors and series for filtering. sort is title, author
         (by surname, then series order), series, added (newest first) or recent (most recently listened first);
-        state keeps only books in progress, finished or not started.
+        state keeps only books in progress, finished or not started. facets=0 sends the authors and series lists
+        empty, for a caller that already has them (a dashboard's row of one series or one author).
       parameters:
         - { name: library_id, in: path, required: true, schema: { type: integer } }
         - { name: sort, in: query, schema: { type: string, enum: [title, author, series, added, recent], default: title } }
@@ -2655,6 +2656,7 @@ paths:
         - { name: state, in: query, schema: { type: string, enum: [in_progress, finished, unplayed] } }
         - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 500 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
+        - { name: facets, in: query, schema: { type: string, enum: ["0", "1"], default: "1" } }
       responses:
         "200":
           description: A page of books.

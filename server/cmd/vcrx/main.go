@@ -479,6 +479,7 @@ func serve() error {
 		pods := podcasts.NewService(&podcasts.Store{DB: a.db}, podcasts.Guard{AllowHosts: cfg.Podcasts.AllowHosts}, cfg.PodcastArtDir())
 		pods.Interval, pods.MaxEpisodes, pods.Search = cfg.PodcastRefreshInterval(), cfg.Podcasts.MaxEpisodes, cfg.Podcasts.Search
 		pods.UserAgent, pods.Log = "VCRX/"+version+" (podcasts)", log.With("component", "podcasts")
+		devPodcastDirectory(pods, log)
 		if len(cfg.Podcasts.AllowHosts) > 0 {
 			log.Warn("podcasts.allow_hosts is set: those hosts are fetched even on private addresses; for development only", "hosts", cfg.Podcasts.AllowHosts)
 		}

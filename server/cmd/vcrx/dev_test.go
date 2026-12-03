@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/pete-builds/vcrx-media-server/server/internal/podcasts"
 )
 
 // The dev server's fixed Home date and its play seeding must not exist in a
@@ -16,6 +18,13 @@ func TestDevOverridesAreNotInNormalBuilds(t *testing.T) {
 	t.Setenv("VCRX_DEV_HOME_DATE", "2026-10-31")
 	if f := devHomeDate(slog.New(slog.NewTextHandler(io.Discard, nil))); f != nil {
 		t.Fatalf("a normal build pinned Home's date to %v", f())
+	}
+	t.Setenv("VCRX_DEV_PODCAST_DIRECTORY", "http://127.0.0.1:1")
+	pods := podcasts.NewService(&podcasts.Store{}, podcasts.Guard{}, t.TempDir())
+	search, chart, lookup := pods.SearchURL, pods.ChartURL, pods.LookupURL
+	devPodcastDirectory(pods, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if pods.SearchURL != search || pods.ChartURL != chart || pods.LookupURL != lookup {
+		t.Fatalf("a normal build pointed podcast search at %s", pods.SearchURL)
 	}
 	for _, cmd := range []string{"dev-seed", "dev-feeds"} {
 		if ok, _ := devCommand(cmd, []string{"/tmp", "127.0.0.1:0"}); ok {

@@ -74,7 +74,8 @@ func (s *Server) audiobookList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := audiobook.BookQuery{Sort: qs.Get("sort"), Author: clip(strings.TrimSpace(qs.Get("author")), 300),
-		Series: clip(strings.TrimSpace(qs.Get("series")), 300), State: state, Limit: queryInt(r, "limit", 100), Offset: queryInt(r, "offset", 0)}
+		Series: clip(strings.TrimSpace(qs.Get("series")), 300), State: state, Limit: queryInt(r, "limit", 100), Offset: queryInt(r, "offset", 0),
+		NoFacets: qs.Get("facets") == "0"}
 	ri := info(r)
 	list, err := s.Audiobooks.Catalog.Books(r.Context(), ri.Policy, ri.Session.User.ID, id, q)
 	if err != nil {

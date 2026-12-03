@@ -190,6 +190,8 @@ body.has-music-bar .toast { bottom: calc(var(--music-bar-h) + var(--tabbar-h) + 
 .podcast-head { margin: 0 0 8px; font-size: 20px; }
 .podcast-error { margin: 10px 0 0; color: #e8b4a0; }
 .episodes { list-style: none; margin: 0 0 28px; padding: 0; max-width: 960px; }
+/* A podcast's episodes are a list, not the TV episode tiles app.css lays out under the same name. */
+.music-page .episodes { display: block; }
 .episode { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: start; padding: 12px 6px; border-bottom: 1px solid var(--line); }
 .episode-play { margin-top: 2px; }
 .episode-body { min-width: 0; }
@@ -205,6 +207,53 @@ body.has-music-bar .toast { bottom: calc(var(--music-bar-h) + var(--tabbar-h) + 
   display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .podcast-page .music-head .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+
+/* The Podcasts dashboard: rows of cards (Continue listening, Your shows,
+   Popular), the first new episodes, the category picker, and search results
+   with Subscribe or Subscribed. */
+.podcast-top { max-width: 760px; margin: 0 0 28px; }
+.podcast-top .podcast-search > .small { margin: 6px 0 0; }
+.podcast-search-results { margin-top: 18px; }
+.podcast-search-results .row-head { align-items: center; }
+.podcast-search-results .row-head h2 { font-size: 17px; overflow-wrap: anywhere; }
+.podcast-new { margin-bottom: var(--s-6); }
+.podcast-new .episodes { margin-bottom: 8px; }
+.podcast-all-new { margin: 4px 0 0 6px; }
+.podcast-none { padding: 24px 0 36px; text-align: left; }
+.podcast-continue { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.podcast-continue .title { white-space: nowrap; }
+.podcast-resume {
+  position: absolute; top: 8px; left: 8px; display: inline-flex; padding: 6px; border-radius: 50%;
+  background: rgba(0,0,0,.72); color: var(--text); opacity: .9;
+}
+.podcast-resume svg { width: 16px; height: 16px; fill: currentColor; }
+.podcast-continue:hover .podcast-resume, .podcast-continue:focus-visible .podcast-resume { color: var(--accent); opacity: 1; }
+.podcast-tile .placeholder span { font-size: 56px; color: var(--muted); }
+.podcast-chart-card .sub { min-height: 1.4em; }
+.podcast-sub { margin-top: 8px; }
+.podcast-subscribed { color: var(--accent); background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+.podcast-subscribed svg { width: 15px; height: 15px; fill: currentColor; }
+.podcast-results .podcast-sub { margin-top: 0; flex: none; }
+.podcast-popular { margin-bottom: var(--s-6); }
+.podcast-popular-head { align-items: center; margin-top: 8px; }
+.podcast-popular-head h2 { font-size: 22px; }
+.podcast-popular > .small { margin: 0 0 10px; font-size: 13px; }
+.podcast-chart-failed { margin: 0 0 var(--s-6); }
+.podcast-chart-failed h2 { font-size: 19px; margin: 0 0 4px; }
+.podcast-categories {
+  max-width: 760px; margin: 0 0 24px; padding: 18px 20px; border-radius: var(--radius);
+  background: var(--surface); box-shadow: 0 0 0 1px var(--line);
+}
+.podcast-categories h2 { margin: 0 0 4px; font-size: 19px; }
+.podcast-categories p { margin: 0 0 14px; font-size: 14px; }
+.podcast-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.podcast-chips .toggle-chip[aria-pressed="true"] { color: #000; background: var(--text); }
+.podcast-categories .actions { display: flex; gap: 10px; }
+.podcast-tools { margin-top: 12px; }
+
+/* An audiobook library's dashboard: rows of covers, with All books. */
+.books-dashboard .toolbar .books-all { margin-left: 4px; }
+.books-crumb { margin: 0 0 8px; }
 @media (max-width: 720px) {
   .episode { grid-template-columns: auto 1fr; }
   .episode-mark { grid-column: 2; justify-self: start; }
