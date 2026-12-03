@@ -119,6 +119,20 @@ server_name: VCRX
 #  # left out, a built-in list of jam bands and their neighbours.
 #  featured: [GratefulDead, UmphreysMcGee, GiantPandaGuerillaDubSquad]
 
+# DLNA: smart TVs, consoles, VLC and Kodi on the home network find VCRX and
+# play the libraries you tick, without a VCRX app. It has no sign-in, so it is
+# off until an admin turns it on in the web app (Settings, DLNA), where the
+# libraries and the port are chosen too. These are only the defaults. See
+# docs/INSTALL.md for the ports and firewall, and docs/SECURITY-AND-PRIVACY.md.
+#dlna:
+#  # The DLNA TCP port when Settings names none (3751). Never the main port.
+#  # Discovery always uses UDP 1900, which the standard fixes.
+#  port: 3751
+#  # The interfaces it is offered on. Left out, every interface that is up,
+#  # takes multicast and has a private IPv4 address, skipping Docker, Incus,
+#  # libvirt, Tailscale and other virtual ones.
+#  interfaces: [eth0]
+
 # Radarr and Sonarr webhooks find the folder by name in a library. If they see
 # the NAS at another path and folder names differ, map their prefix to VCRX's.
 #arr_path_map:

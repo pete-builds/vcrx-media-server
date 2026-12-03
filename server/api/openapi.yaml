@@ -2433,6 +2433,45 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  # DLNA for TVs, consoles, VLC and Kodi on the home network. The DLNA
+  # protocol itself is served on its own port (3751 by default) under /dlna/,
+  # never on this one; these two routes only set it up.
+  /api/v1/admin/dlna:
+    get:
+      operationId: adminDLNA
+      summary: >-
+        The DLNA settings and whether DLNA is running, on which port and at which addresses. DLNA has no sign-in, so
+        it is off until switched on here, and shares only the libraries ticked here. error holds why it last could not
+        start (a port in use, no home network interface), until a save works.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DLNAStatus" }
+        "403": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: adminSetDLNA
+      summary: >-
+        Switch DLNA on or off, tick the libraries it shares, and choose its TCP port, applied at once without a
+        restart: turning it off says goodbye on the network and closes its ports; a new port is opened before the old
+        one closes, and TVs are told the new address. 400 when the port is outside 1024 to 65535 or is the main
+        server's port, or a library does not exist. 409 dlna_unavailable when the settings cannot be applied (the port
+        is in use, no home network interface): nothing is saved and what ran before keeps running.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DLNASettings" }
+      responses:
+        "200":
+          description: The settings and state as they now stand.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DLNAStatus" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   # Music libraries (kind music): artists, albums and tracks, live shows
   # included. Every route goes through the caller's library grants, like video;
   # a library that is not granted, or not a music library, answers 404.
@@ -4660,6 +4699,45 @@ components:
               description: How many webhook URLs take the newsletter; 0 when none is set or webhook_events leaves newsletter out.
             last_sent: { type: [integer, "null"], description: When the last week was handled, or the settings last saved. }
             next_send: { type: [integer, "null"], description: Null while off. }
+    DLNASettings:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+        port:
+          type: integer
+          description: The DLNA TCP port, 1024 to 65535 and not the main port. 0 or left out is the default (dlna.port in vcrx.yaml, 3751).
+        library_ids: { type: array, items: { type: integer }, description: The libraries DLNA shares; every other library stays hidden from it. }
+    DLNAStatus:
+      type: object
+      required: [enabled, running, port, default_port, main_port, ssdp_port, friendly_name, addresses, libraries]
+      properties:
+        enabled: { type: boolean, description: Saved as on. }
+        running: { type: boolean, description: Actually serving right now. }
+        port: { type: integer, description: The port in use, or the saved one while off. }
+        default_port: { type: integer }
+        main_port: { type: integer, description: The main server's port, which DLNA never takes. }
+        ssdp_port: { type: integer, description: "UDP 1900: discovery, fixed by the UPnP standard." }
+        friendly_name: { type: string, description: The name TVs list the server under. }
+        addresses:
+          type: array
+          items:
+            type: object
+            required: [interface, url]
+            properties:
+              interface: { type: string }
+              url: { type: string, description: The device description URL a TV finds. }
+        libraries:
+          type: array
+          items:
+            type: object
+            required: [id, name, kind, shared]
+            properties:
+              id: { type: integer }
+              name: { type: string }
+              kind: { type: string }
+              shared: { type: boolean }
+        error: { type: string, description: Why DLNA last could not start, until a save works. }
     ActivitySession:
       type: object
       required: [id, decision, decision_reason, state, started_at]

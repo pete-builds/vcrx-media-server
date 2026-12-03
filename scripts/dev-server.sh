@@ -387,6 +387,10 @@ podcasts:
   # Development only: the sample feed above, on loopback. A real server
   # leaves this out, and podcasts come from public addresses only.
   allow_hosts: ["127.0.0.1:$feed_port"]
+# DLNA (off until turned on in Settings, DLNA) needs a port of its own; the
+# usual 3751 is this dev server's main port.
+dlna:
+  port: $((port + 10))
 live_music_archive:
   enabled: true
   # Development only: the invented band above, on loopback, in place of

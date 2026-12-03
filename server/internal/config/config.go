@@ -87,6 +87,25 @@ type LiveMusicArchiveSpec struct {
 	Featured []string `yaml:"featured"`
 }
 
+// DLNASpec is the dlna section of vcrx.yaml. DLNA itself (on or off, the
+// libraries it shares, its port) is set in the web app under Settings, DLNA;
+// these are the defaults and the network it is offered on.
+type DLNASpec struct {
+	// Port is the DLNA listener's default TCP port (3751). An admin may pick
+	// another in Settings. It is never the main port: the main port sits
+	// behind a reverse proxy on many hosts, where a loopback client is not
+	// proof of a local one.
+	Port int `yaml:"port"`
+	// Interfaces names the network interfaces DLNA is offered on, for example
+	// [eth0]. Empty picks every interface that is up, takes multicast and has
+	// a private IPv4 address, skipping Docker, Incus, libvirt, Tailscale and
+	// other virtual ones.
+	Interfaces []string `yaml:"interfaces"`
+}
+
+// DefaultDLNAPort is the DLNA listener's port when vcrx.yaml names none.
+const DefaultDLNAPort = 3751
+
 // LiveSourceSpec is one M3U playlist: m3u is an http(s) URL or an absolute
 // path to a playlist file. A URL that carries an account's credentials goes
 // in a file of its own instead (m3u_url_file), the way secrets do, so
@@ -240,6 +259,10 @@ type Config struct {
 
 	// LiveMusicArchive is archive.org's Live Music Archive, streamed.
 	LiveMusicArchive LiveMusicArchiveSpec `yaml:"live_music_archive"`
+
+	// DLNA is the home-network media server for TVs and players without a
+	// VCRX app. Off until an admin turns it on in Settings.
+	DLNA DLNASpec `yaml:"dlna"`
 
 	// CollectionsDir holds the smart collection YAML files. Empty means
 	// $VCRX_CONFIG_DIR/collections. VCRX_COLLECTIONS_DIR overrides it.
@@ -410,6 +433,8 @@ func Load() (Config, error) {
 	str("VCRX_LIVE_MUSIC_ARCHIVE_URL", &c.LiveMusicArchive.BaseURL)
 	list("VCRX_LIVE_MUSIC_ARCHIVE_ALLOW_HOSTS", &c.LiveMusicArchive.AllowHosts)
 	list("VCRX_LIVE_MUSIC_ARCHIVE_FEATURED", &c.LiveMusicArchive.Featured)
+	integer("VCRX_DLNA_PORT", &c.DLNA.Port)
+	list("VCRX_DLNA_INTERFACES", &c.DLNA.Interfaces)
 
 	for i := range c.LiveTV.Sources {
 		src := &c.LiveTV.Sources[i]
@@ -535,6 +560,14 @@ func (c *Config) validate() error {
 			errs = append(errs, fmt.Errorf("live_music_archive.allow_hosts %q must be a host or host:port", h))
 		}
 	}
+	if p := c.DLNA.Port; p != 0 && (p < 1024 || p > 65535 || p == c.Port) {
+		errs = append(errs, fmt.Errorf("dlna.port %d must be 1024 to 65535 and not the main port %d", p, c.Port))
+	}
+	for _, n := range c.DLNA.Interfaces {
+		if strings.TrimSpace(n) == "" || strings.ContainsAny(n, "/ :") {
+			errs = append(errs, fmt.Errorf("dlna.interfaces %q must be an interface name such as eth0", n))
+		}
+	}
 	if n := len(c.LiveMusicArchive.Featured); n > lma.MaxFeatured {
 		errs = append(errs, fmt.Errorf("live_music_archive.featured names %d bands; at most %d", n, lma.MaxFeatured))
 	}
@@ -615,6 +648,14 @@ func (c Config) LogoCacheDir() string { return filepath.Join(c.CacheDir, "channe
 // YouTubeTrailers reports whether YouTube trailers are on: asked for, and a
 // TMDb key to look them up with.
 func (c Config) YouTubeTrailers() bool { return c.TrailersYouTube && c.TMDbAPIKey != "" }
+
+// DLNAPort is the DLNA listener's default port: dlna.port, or 3751.
+func (c Config) DLNAPort() int {
+	if c.DLNA.Port != 0 {
+		return c.DLNA.Port
+	}
+	return DefaultDLNAPort
+}
 
 func (c Config) Addr() string { return fmt.Sprintf("%s:%d", c.Bind, c.Port) }
 

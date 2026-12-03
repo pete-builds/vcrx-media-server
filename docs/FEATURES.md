@@ -167,6 +167,14 @@ archive.org's Live Music Archive, its collection of live recordings that bands a
 
 The Google TV app has it too: Live Music (under More in the rail) opens on the same front page (rows of cards under the search box; Back on a band or a show returns to the card it came from) and searches for a band; a band's page has its years along the top and that year's nights below, and a recording's page plays the whole show or from any track on the TV's music player, with next, previous, seeking and the queue on Now Playing. The phone app has it as a Live Music tab (under More when the bar is full), without Android Auto.
 
+## DLNA (optional)
+
+Smart TVs, game consoles, VLC and Kodi on the home network find VCRX and play from it without a VCRX app. Off until an admin turns it on in Settings > DLNA and ticks the libraries it shares; anything ticked plays for any device on the home network, since DLNA has no sign-in, and per-user limits, invites and stream-only rules do not apply to it. Never offered beyond the local network: not over Tailscale, not through a reverse proxy.
+
+- A UPnP MediaServer with ContentDirectory (browsing, with paging) and ConnectionManager, plus the registrar Xbox consoles ask for. One folder per ticked library: movies by title with every version, TV by show, season and episode, music by artist, album and track, audiobooks by book and part. Posters and album and book covers where VCRX has them.
+- The original file by its id, with byte ranges for seeking and the DLNA headers TVs look for. No converting yet: a file the TV cannot decode does not play. Watch history and resume positions are not recorded.
+- On, off, the libraries and the port are set in Settings and applied at once, with no restart. Its own port (3751 by default) and UDP 1900 for discovery; [INSTALL.md](INSTALL.md) has the network details.
+
 ## IPTV (in progress, optional)
 
 Channels from M3U playlists you list under `live_tv` in `vcrx.yaml`, read at startup and every 12 hours. VCRX ships no playlist and suggests none; play what you have the right to watch. A playlist URL with an account's password goes in a file named by `m3u_url_file`, and neither it nor any stream URL ever reaches a client. Viewers need the IPTV grant in Settings > Users; admins always have it. Each playlist can name an XMLTV guide (`xmltv`, a URL or file, gzipped or not), read every 6 hours and matched to channels by tvg-id or name: channels list what is on now and next (`GET /api/v1/live/channels`) and `GET /api/v1/live/guide` gives the grid. To watch, `POST /api/v1/live/channels/{id}/watch` returns VCRX's own live HLS playlist: one pull per channel, shared by everyone watching it, video copied and audio converted to AAC, at most `max_streams` (4) channels at once. The web app has an IPTV page with the guide's now and next and a player with channel up and down, and the TV app has the same in an IPTV row (`docs/plans/2026-10-31-live-tv.md`).
