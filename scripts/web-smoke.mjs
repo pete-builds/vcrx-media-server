@@ -233,6 +233,8 @@ async function main() {
     ["/settings/home", ".layout-list li"],
     ["/row/trending", ".grid .card"],
     ["/settings/newsletter", ".newsletter-form"],
+    // DLNA: off on the dev server; the form lists every library to tick.
+    ["/settings/dlna", ".dlna-form .dlna-libraries input[type=checkbox]"],
     // Music: artists, albums, live shows, an album's tracklist, an artist, and
     // music in search results.
     ...(ids.music ? [
@@ -975,6 +977,7 @@ async function main() {
       return gone ? { ok: true } : { why: "the subtitle was still listed after Delete" };`);
     if (!del.ok) fail("subtitles delete", del.why);
   }
+  await dlnaSettings(s, evaluate);
   await profilePicker(s, evaluate, () => exceptions, (v) => { exceptions = v; });
   await inviteLoop(s, evaluate, () => exceptions, (v) => { exceptions = v; });
   await invitedListening(s, evaluate, ids);
@@ -2100,6 +2103,102 @@ async function hlsMSE(evaluate, ids) {
 // "Who's watching?" on a phone: a kid's profile with a PIN refuses a wrong
 // PIN on the pad and opens with the right one; back on the admin, reached
 // from the kid, it asks for the password. Leaves the browser as the admin.
+// Settings > DLNA: a save that leaves the port field alone sends back exactly
+// what was stored, so an unrelated save never adds or drops an override (even
+// one equal to the default); typing a port stores it, even the default's own
+// number; Use the default port only stages a reset (nothing reaches the
+// server until Save, not even other unsaved changes), and Save then stores 0.
+// The page also names the network DLNA would use. DLNA stays off.
+async function dlnaSettings(s, evaluate) {
+  console.log("settings: DLNA keeps the stored port unless one is typed or the default chosen and saved");
+  await s("Page.navigate", { url: `${base}/#/settings/dlna` });
+  const r = await evaluate(`
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const wait = async (sel) => { for (let i = 0; i < 40 && !document.querySelector(sel); i++) await sleep(150); return document.querySelector(sel); };
+    const status = () => fetch("/api/v1/admin/dlna").then((r) => r.json());
+    // Fresh page, as after a reload: away and back, so nothing staged survives.
+    const reopen = async () => {
+      location.hash = "#/settings/home";
+      for (let i = 0; i < 40 && document.querySelector(".dlna-form"); i++) await sleep(150);
+      location.hash = "#/settings/dlna";
+      return wait(".dlna-form input[name=port]");
+    };
+    const type = (input, port) => {
+      input.value = String(port);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const submit = async () => {
+      const before = document.querySelector(".dlna-form");
+      document.querySelector(".dlna-form button[type=submit]").click();
+      for (let i = 0; i < 40 && document.querySelector(".dlna-form") === before; i++) await sleep(150);
+      return status();
+    };
+    const save = async (port) => {
+      const input = await wait(".dlna-form input[name=port]");
+      if (!input) return null;
+      if (port !== undefined) type(input, port);
+      return submit();
+    };
+    // Start from no override and off, whatever an earlier run left.
+    const start = await status();
+    await fetch("/api/v1/admin/dlna", { method: "PUT", headers: { "Content-Type": "application/json", "X-VCRX-Client": "web" },
+      body: JSON.stringify({ enabled: false, port: 0, library_ids: start.libraries.filter((l) => l.shared).map((l) => l.id) }) });
+    await reopen();
+    const first = await status();
+    const d = first.default_port;
+    const steps = [];
+    const step = (what, p) => steps.push([what, p ? p.configured_port : "no form"]);
+    if (!(await wait(".dlna-form"))) return { why: "no DLNA form" };
+    step("untouched", await save());
+    step("typed", await save(d + 7));
+    step("untouched again", await save());
+    step("typed the default", await save(d));
+    step("untouched with an override equal to the default", await save());
+
+    // Use the default port, plus unsaved changes to the switch and a tick,
+    // and no Save: the server keeps everything as it was.
+    const held = await status();
+    const reset = document.querySelector(".dlna-use-default");
+    if (!reset) return { why: "no Use the default port button while a port is stored", steps };
+    document.querySelector(".dlna-form input[name=enabled]").click();
+    document.querySelector(".dlna-libraries input[type=checkbox]").click();
+    reset.click();
+    await sleep(600);
+    const staged = { field: document.querySelector(".dlna-form input[name=port]").value, note: document.querySelector(".dlna-port-note").textContent };
+    await reopen();
+    const after = await status();
+    const unsaved = { port: after.configured_port === held.configured_port, enabled: after.enabled === held.enabled,
+      ticks: JSON.stringify(after.libraries) === JSON.stringify(held.libraries) };
+
+    // Use the default port, then Save: 0.
+    const again = document.querySelector(".dlna-use-default");
+    if (!again) return { why: "Use the default port is gone after a reload with nothing saved", steps, staged, unsaved };
+    again.click();
+    step("use the default, then save", await submit());
+
+    // From no override, typing the number shown (the default) pins it.
+    const input = await wait(".dlna-form input[name=port]");
+    const shownDefault = Number(input.value);
+    step("retyped the shown default", await save(shownDefault));
+    return { d, shownDefault, enabled: (await status()).enabled, steps, staged, unsaved, network: !!document.querySelector(".dlna-interfaces") };`);
+  for (const [what, same] of Object.entries(r.unsaved || {})) {
+    if (!same) fail("dlna", `Use the default port without Save changed the server's ${what}`);
+  }
+  if (r.why) return fail("dlna", r.why + (r.steps ? ` after ${JSON.stringify(r.steps)}` : ""));
+  if (r.enabled) fail("dlna", "a save turned DLNA on");
+  const want = [["untouched", 0], ["typed", r.d + 7], ["untouched again", r.d + 7], ["typed the default", r.d],
+    ["untouched with an override equal to the default", r.d], ["use the default, then save", 0], ["retyped the shown default", r.d]];
+  for (const [i, [what, port]] of want.entries()) {
+    const got = r.steps[i];
+    if (!got || got[1] !== port) fail("dlna", `${what}: stored ${got ? got[1] : "nothing"}, want ${port}`);
+  }
+  if (r.shownDefault !== r.d) fail("dlna", `with no override the field shows ${r.shownDefault}, want the default ${r.d}`);
+  if (Number(r.staged.field) !== r.d || !/will follow the default/.test(r.staged.note)) {
+    fail("dlna", `Use the default port staged field ${r.staged.field}, note "${r.staged.note}"`);
+  }
+  if (!r.network) fail("dlna", "the page does not say which network DLNA uses");
+}
+
 async function profilePicker(s, evaluate, getExceptions, setExceptions) {
   console.log("profile picker (PIN pad, 390 px)");
   setExceptions([]);

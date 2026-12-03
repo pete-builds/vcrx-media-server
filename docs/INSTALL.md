@@ -116,6 +116,32 @@ New imports can show up in seconds instead of at the next scan. Set `VCRX_ARR_WE
 
 VCRX scans just that movie's or series' folder; for a delete (a movie, a series or a file removed) it scans the folder's parent instead, usually the whole library, because the folder itself may be gone. It finds the folder by its name inside a library of the right kind; if Radarr or Sonarr see the NAS at a different path and the names differ, map the prefix with `arr_path_map` in `vcrx.yaml`. Webhooks are accepted only from the LAN. A Test from Radarr or Sonarr answers 200.
 
+## DLNA for TVs and players (optional)
+
+Smart TVs, game consoles, VLC and Kodi on your home network can find VCRX and play from it without a VCRX app, over DLNA (UPnP AV). It is off until you turn it on: in the web app, open **Settings > DLNA**, tick the libraries it may share, check **Share with TVs and players on the home network**, and save. It starts at once, with no restart, and TVs list the server under its `server_name`. Turning it off tells them it has gone and closes its ports.
+
+DLNA has no sign-in, so whatever you tick plays for any device on your home network, and per-user limits, invites and stream-only rules do not apply to it. Read [SECURITY-AND-PRIVACY.md](SECURITY-AND-PRIVACY.md) first.
+
+What a TV sees: one folder per ticked library. Movies are listed by title, each with its versions; TV goes show, season, episode; music goes artist, album, track; audiobooks go book, then its files in order. Posters and covers come along where VCRX has them. Files play as they are, seekable, with no converting (a TV that cannot play a file's format will not play it), and watch history and resume positions are not recorded.
+
+**Ports.** DLNA needs, from the home network to the server:
+
+- **TCP 3751** for browsing and streaming. It is DLNA's own listener, never the main port 3750, and it is bound only to the server's home network addresses. Change it in Settings > DLNA (1024 to 65535, not the main port); a port is stored only when you type one, so until then it follows `dlna.port` in `vcrx.yaml`, and **Use the default port** goes back to following it. The change applies at once: the new port opens, the old one closes, and TVs are told the new address. If the port is in use, Settings says so and DLNA stays as it was (off, or on its old port). The default for new installs is `dlna.port` in `vcrx.yaml`.
+- **UDP 1900** for discovery (SSDP), inbound from the LAN and the multicast group 239.255.255.250. The UPnP standard fixes this port, so it cannot be changed. VCRX binds it with address and port reuse, so another media server on the same host (Plex's DLNA, minidlna) can keep it too. If that server holds the port without sharing it, Settings > DLNA says so and DLNA stays off; turn the other server's DLNA off, or let it share. VCRX answers at most 8 searches in a burst from one device and 64 from the whole network, then 2 and 32 a second, so a flood of searches cannot turn it into a reply cannon.
+
+The container must use host networking (`network_mode: host`, as `deploy/compose.yaml` does), or multicast never reaches it. A host firewall must let those two in from the LAN.
+
+**Which network.** VCRX offers DLNA only on interfaces that are up, take multicast and have a private IPv4 address, and skips Docker, Incus, libvirt, Tailscale and other virtual ones. It answers only devices whose address is inside those interfaces' subnets: loopback, Tailscale and everything else is refused, so it is never reachable through a reverse proxy, over Tailscale or from the internet. If it picks the wrong interface, name the right one with `dlna.interfaces` in `vcrx.yaml` (for example `[eth0]`); Settings > DLNA shows the interface, address and subnet it uses (or would use, while off), so a container bridge picked by mistake shows at once. A changed LAN address is picked up within five minutes.
+
+**Hosts that restrict outbound traffic.** DLNA opens no outbound TCP connection. The only packets it starts are UDP, all from its socket on port 1900: replies to a device's search, sent back to that device on the LAN, and announcements to 239.255.255.250:1900 when it starts, every ten minutes, and when it stops or moves. An egress firewall that blocks new connections from VCRX's user to private addresses needs exactly those two allowed, for example with nftables and VCRX running as uid 3750 on 192.168.1.0/24:
+
+```
+meta skuid 3750 udp sport 1900 ip daddr 192.168.1.0/24 accept
+meta skuid 3750 ip daddr 239.255.255.250 udp dport 1900 accept
+```
+
+UPnP event notifications are never sent (they would be outbound TCP connections to the TV). VCRX accepts event subscriptions so clients that ask for one are content, and nothing in a media server's browsing needs them.
+
 ## Run the TV app
 
 Build the APK with one command and sideload it with ADB: [tv/README.md](../tv/README.md). On the TV, enter `http://<server-ip>:3750` and sign in.

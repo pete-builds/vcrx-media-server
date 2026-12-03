@@ -40,6 +40,7 @@ import (
 	"github.com/pete-builds/vcrx-media-server/server/internal/collections"
 	"github.com/pete-builds/vcrx-media-server/server/internal/config"
 	"github.com/pete-builds/vcrx-media-server/server/internal/db"
+	"github.com/pete-builds/vcrx-media-server/server/internal/dlna"
 	"github.com/pete-builds/vcrx-media-server/server/internal/enrich"
 	"github.com/pete-builds/vcrx-media-server/server/internal/federation"
 	"github.com/pete-builds/vcrx-media-server/server/internal/homelists"
@@ -58,6 +59,7 @@ import (
 	"github.com/pete-builds/vcrx-media-server/server/internal/overlay"
 	"github.com/pete-builds/vcrx-media-server/server/internal/playback"
 	"github.com/pete-builds/vcrx-media-server/server/internal/podcasts"
+	"github.com/pete-builds/vcrx-media-server/server/internal/policy"
 	"github.com/pete-builds/vcrx-media-server/server/internal/preroll"
 	"github.com/pete-builds/vcrx-media-server/server/internal/probe"
 	"github.com/pete-builds/vcrx-media-server/server/internal/remux"
@@ -501,6 +503,26 @@ func serve() error {
 		srv.LMA = archive
 		log.Info("live music archive on")
 	}
+	// DLNA: off until an admin turns it on in Settings; then TVs and players
+	// on the home network browse and play the libraries ticked there, on a
+	// port of its own and never on the main one.
+	srv.DLNA = dlna.New(dlna.Options{DB: a.db, Log: log.With("component", "dlna"), ServerName: cfg.ServerName, Version: version,
+		DefaultPort: cfg.DLNAPort(), MainPort: cfg.Port, Interfaces: cfg.DLNA.Interfaces,
+		Art: dlnaArt{art: art, covers: srv.Music.Covers, books: bcat, bookCovers: srv.Audiobooks.Covers}})
+	if err := srv.DLNA.Start(ctx); err != nil {
+		log.Error("DLNA settings", "err", err)
+	}
+	// On the way out, TVs are told the server has gone (ssdp:byebye).
+	defer srv.DLNA.Stop()
+	// A finished scan may have changed what DLNA lists; clients are told
+	// through SystemUpdateID on their next Browse.
+	finished := scanner.OnFinished
+	scanner.OnFinished = func(lib library.Library, run library.Run) {
+		if finished != nil {
+			finished(lib, run)
+		}
+		srv.DLNA.Changed()
+	}
 	srv.MarkerHours = markerHours
 	if markerJob != nil {
 		srv.Markers = markerJob
@@ -620,6 +642,32 @@ func serve() error {
 	}
 	log.Info("shutting down")
 	return shutdown(log, hs, cancelRequests, scans, requestGrace, scanGrace)
+}
+
+// dlnaArt renders DLNA's posters and covers through the same services as the
+// web app. DLNA has already checked that the library is shared; there is no
+// user, so the admin view is used (no overlays).
+type dlnaArt struct {
+	art        *artwork.Service
+	covers     *music.Covers
+	books      *audiobook.Catalog
+	bookCovers *music.Covers
+}
+
+func (d dlnaArt) ItemPoster(ctx context.Context, id int64) (string, error) {
+	return d.art.Get(ctx, policy.Policy{IsAdmin: true}, id, "poster", 500, false)
+}
+
+func (d dlnaArt) AlbumCover(ctx context.Context, id int64) (string, error) {
+	return d.covers.AlbumCover(ctx, policy.Policy{IsAdmin: true}, id, 500)
+}
+
+func (d dlnaArt) BookCover(ctx context.Context, id int64) (string, error) {
+	root, rel, err := d.books.CoverSource(ctx, policy.Policy{IsAdmin: true}, id)
+	if err != nil {
+		return "", err
+	}
+	return d.bookCovers.Render(ctx, root, rel, 500)
 }
 
 // The shutdown budget, inside compose's 15 s stop_grace_period: requests get

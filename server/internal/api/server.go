@@ -19,6 +19,7 @@ import (
 	"github.com/pete-builds/vcrx-media-server/server/internal/auth"
 	"github.com/pete-builds/vcrx-media-server/server/internal/catalog"
 	"github.com/pete-builds/vcrx-media-server/server/internal/collections"
+	"github.com/pete-builds/vcrx-media-server/server/internal/dlna"
 	"github.com/pete-builds/vcrx-media-server/server/internal/enrich"
 	"github.com/pete-builds/vcrx-media-server/server/internal/federation"
 	"github.com/pete-builds/vcrx-media-server/server/internal/household"
@@ -95,6 +96,9 @@ type Server struct {
 
 	// LMA is archive.org's Live Music Archive (lma.go); nil is off.
 	LMA *lma.Client
+
+	// DLNA is the home-network media server, set up in Settings (dlna.go).
+	DLNA *dlna.Service
 
 	AdminAllowRemote bool
 	TrustedProxies   []netip.Prefix
@@ -335,6 +339,9 @@ func (s *Server) Routes() []route {
 		{"GET", "/api/v1/admin/newsletter", adminOnly, s.newsletterStatus},
 		{"PUT", "/api/v1/admin/newsletter", adminOnly, s.newsletterSave},
 		{"POST", "/api/v1/admin/newsletter/preview", adminOnly, s.newsletterPreview},
+		// DLNA for TVs and players on the home network (internal/dlna).
+		{"GET", "/api/v1/admin/dlna", adminOnly, s.adminDLNA},
+		{"PUT", "/api/v1/admin/dlna", adminOnly, s.adminSetDLNA},
 		{"GET", "/api/v1/admin/items/{item_id}/subtitles", adminOnly, s.adminItemSubtitles},
 		{"DELETE", "/api/v1/admin/subtitles/{stream_id}", adminOnly, s.adminDeleteSubtitle},
 	}, append(append(append(s.musicRoutes(), s.audiobookRoutes()...), s.liveRoutes()...), append(s.podcastRoutes(), s.lmaRoutes()...)...)...)
