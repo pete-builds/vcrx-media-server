@@ -300,13 +300,22 @@ func (s *Service) fetchChart(ctx context.Context, genre int) ([]ChartShow, error
 		byID[strconv.FormatInt(r.CollectionID, 10)] = ChartShow{Title: clip(clean(r.CollectionName), maxTitle), Author: clip(clean(r.ArtistName), maxTitle),
 			FeedURL: feed, Genre: clip(clean(r.PrimaryGenreName), 100), Explicit: strings.EqualFold(r.CollectionExplicitness, "explicit")}
 	}
+	// Each feed once, in the chart's order, as its first listing. The feed is
+	// explicit if any listing of it says so: the cached chart holds the merged
+	// flag, so a kids profile never sees a feed Apple flagged anywhere.
 	out := []ChartShow{}
-	feeds := map[string]bool{}
-	for _, id := range ids { // the chart's order
-		if c, ok := byID[id]; ok && !feeds[c.FeedURL] {
-			feeds[c.FeedURL] = true
-			out = append(out, c)
+	at := map[string]int{}
+	for _, id := range ids {
+		c, ok := byID[id]
+		if !ok {
+			continue
 		}
+		if i, kept := at[c.FeedURL]; kept {
+			out[i].Explicit = out[i].Explicit || c.Explicit
+			continue
+		}
+		at[c.FeedURL] = len(out)
+		out = append(out, c)
 	}
 	return out, nil
 }

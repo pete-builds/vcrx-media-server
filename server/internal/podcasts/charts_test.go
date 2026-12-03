@@ -618,3 +618,47 @@ func TestChartDropsFeedsThatAreNotHTTP(t *testing.T) {
 		t.Fatalf("%q %v", titles(shows), err)
 	}
 }
+
+// When the chart lists one feed under two Apple ids, once explicit and once
+// not, in either order, the kept chart has the feed once and explicit: a kids
+// profile's row leaves it out, and anyone else's has it once, marked
+// explicit, with the first listing's title.
+func TestChartFeedIsExplicitIfAnyListingIs(t *testing.T) {
+	t.Parallel()
+	explicit := `{"collectionId":201,"collectionName":"Tide Tables (explicit)","feedUrl":"https://feeds.example.com/tide.xml","collectionExplicitness":"explicit"}`
+	clean := `{"collectionId":202,"collectionName":"Tide Tables","feedUrl":"https://feeds.example.com/tide.xml#latest","collectionExplicitness":"notExplicit"}`
+	for _, tc := range []struct {
+		name, title string
+		order       []int
+	}{
+		{"explicit first", "Tide Tables (explicit)", []int{201, 202, 203}},
+		{"clean first", "Tide Tables", []int{202, 201, 203}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			apple := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/lookup" {
+					_, _ = io.WriteString(w, `{"results":[`+explicit+`,`+clean+`,
+						{"collectionId":203,"collectionName":"Salty","feedUrl":"https://feeds.example.com/salty.xml","collectionExplicitness":"notExplicit"}]}`)
+					return
+				}
+				var entries []string
+				for _, id := range tc.order {
+					entries = append(entries, fmt.Sprintf(`{"id":{"attributes":{"im:id":"%d"}}}`, id))
+				}
+				_, _ = io.WriteString(w, `{"feed":{"entry":[`+strings.Join(entries, ",")+`]}}`)
+			}))
+			defer apple.Close()
+			s := NewService(&Store{DB: openDB(t)}, Guard{AllowHosts: []string{strings.TrimPrefix(apple.URL, "http://")}}, "")
+			s.Search, s.ChartURL, s.LookupURL = true, apple.URL+"/rss", apple.URL+"/lookup"
+			kid, err := s.Chart(context.Background(), Viewer{UserID: 1, NoExplicit: true}, 1303)
+			if err != nil || titles(kid) != "Salty" {
+				t.Fatalf("kids row %q %v", titles(kid), err)
+			}
+			shows, err := s.Chart(context.Background(), Viewer{UserID: 2}, 1303)
+			if err != nil || titles(shows) != tc.title+", Salty" || !shows[0].Explicit || shows[1].Explicit {
+				t.Fatalf("row %+v %v", shows, err)
+			}
+		})
+	}
+}
