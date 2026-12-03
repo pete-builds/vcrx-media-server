@@ -19,3 +19,10 @@ object NavTabs {
 
     const val MORE = "more"
 }
+
+/** The Home network screens' routes: the server list and every folder below it. */
+object HomeNetworkNav {
+    const val ROOT = "dlna"
+
+    fun isHomeNetworkRoute(route: String?): Boolean = route == ROOT || route?.startsWith("$ROOT/") == true
+}

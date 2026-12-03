@@ -26,8 +26,9 @@ import io.github.pete_builds.vcrx.tv.ui.components.BrandRow
 import io.github.pete_builds.vcrx.tv.ui.components.Label
 
 /**
- * More in the rail: podcasts, the audiobook libraries and the Live Music
- * Archive, one row each. Choosing one opens it, with More still lit in the
+ * More in the rail: podcasts, the audiobook libraries, the Live Music
+ * Archive and Home network, one row each. Choosing one opens it, with More
+ * still lit in the
  * rail; Back from it returns to the rail, as from any section.
  */
 @Composable
@@ -48,6 +49,7 @@ fun MoreSection(focus: BrowseFocus, places: List<RailMore.Place>, onOpen: (Strin
                             RailMore.Kind.Podcasts -> AppIcons.Podcast
                             RailMore.Kind.Audiobooks -> AppIcons.Audio
                             RailMore.Kind.LiveMusic -> AppIcons.LiveMusic
+                            RailMore.Kind.HomeNetwork -> AppIcons.HomeNetwork
                         },
                         contentDescription = null,
                         modifier = Modifier.size(22.dp),

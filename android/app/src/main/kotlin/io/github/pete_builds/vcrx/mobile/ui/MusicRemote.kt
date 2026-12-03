@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
@@ -21,6 +22,7 @@ import io.github.pete_builds.vcrx.mobile.auto.AudioKind
 import io.github.pete_builds.vcrx.mobile.auto.BrowseId
 import io.github.pete_builds.vcrx.mobile.auto.Commands
 import io.github.pete_builds.vcrx.mobile.auto.PlaybackService
+import io.github.pete_builds.vcrx.mobile.dlna.DlnaEntry
 import io.github.pete_builds.vcrx.mobile.music.BookPosition
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.guava.await
@@ -82,6 +84,30 @@ class MusicRemote(private val controller: MediaController) {
 
     /** A Live Music Archive recording, from track [n]. */
     fun playLmaShow(showId: String, n: Int = 1) = playIds(listOf(BrowseId.lmaTrack(showId, n)))
+
+    /**
+     * Audio files from a media server on the home network, from [start]: the
+     * ids carry the addresses and the metadata carries what the screens show.
+     */
+    fun playDlna(tracks: List<DlnaEntry.Media>, start: Int) {
+        var list = tracks.filter { it.url != null }
+        var at = list.indexOf(tracks.getOrNull(start)).coerceAtLeast(0)
+        if (list.size > PlaybackService.MAX_DLNA_QUEUE) {
+            list = list.drop(at).take(PlaybackService.MAX_DLNA_QUEUE)
+            at = 0
+        }
+        if (list.isEmpty()) return
+        controller.shuffleModeEnabled = false
+        val items = list.map { t ->
+            MediaItem.Builder()
+                .setMediaId(BrowseId.dlnaTrack(t.url!!))
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(t.title).setArtist(t.artist).setAlbumTitle(t.album).build())
+                .build()
+        }
+        controller.setMediaItems(items, at, 0)
+        controller.prepare()
+        controller.play()
+    }
 
     /** Back 15 s, across a book's files. */
     fun skipBack() = command(Commands.SKIP_BACK)

@@ -57,6 +57,8 @@ class LiveMusicTest {
         assertTrue(LiveMusic.opensListen(playingEpisode = false, liveShow = null))
         assertFalse(LiveMusic.opensListen(playingEpisode = false, liveShow = "band1977-05-08.sbd"))
         assertFalse(LiveMusic.opensListen(playingEpisode = true, liveShow = null))
+        // A song from another media server on the home network is not a VCRX track.
+        assertFalse(LiveMusic.opensListen(playingEpisode = false, liveShow = null, homeNetwork = true))
     }
 
     @Test

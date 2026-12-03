@@ -38,4 +38,17 @@ class RailMoreTest {
         assertEquals(LIVE_MUSIC, RailMore.railKey(LIVE_MUSIC, places))
         assertTrue(RailMore.places(emptyList(), podcasts = false, liveMusic = false).isEmpty())
     }
+
+    @Test
+    fun homeNetworkGoesUnderMoreLast() {
+        val places = RailMore.places(libs, podcasts = true, liveMusic = true, homeNetwork = true)
+        assertEquals(listOf(PODCASTS, librarySection(2), LIVE_MUSIC, HOME_NETWORK), places.map { it.key })
+        assertEquals("Home network", places.last().label)
+        assertEquals(RailMore.Kind.HomeNetwork, places.last().kind)
+        assertFalse(RailMore.inRail(HOME_NETWORK, places))
+        assertEquals(RailMore.KEY, RailMore.railKey(HOME_NETWORK, places))
+        // Alone, it stays in the rail like any other place.
+        val alone = RailMore.places(emptyList(), podcasts = false, liveMusic = false, homeNetwork = true)
+        assertTrue(RailMore.inRail(HOME_NETWORK, alone))
+    }
 }

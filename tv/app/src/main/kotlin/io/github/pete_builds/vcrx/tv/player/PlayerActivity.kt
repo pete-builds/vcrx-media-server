@@ -34,6 +34,7 @@ class PlayerActivity : ComponentActivity() {
             request = intent.getStringExtra(EXTRA_START)?.let { runCatching { StartRequest.valueOf(it) }.getOrNull() } ?: StartRequest.Default,
             title = intent.getStringExtra(EXTRA_TITLE).orEmpty(),
             extraId = intent.getLongExtra(EXTRA_EXTRA_ID, -1).takeIf { it > 0 },
+            dlna = intent.getStringExtra(EXTRA_DLNA_URL)?.let { DlnaVideo(it, intent.getStringExtra(EXTRA_DLNA_MIME)) },
         )
         onBackPressedDispatcher.addCallback(this) { exit() }
         setContent {
@@ -79,12 +80,21 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_START = "start"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_EXTRA_ID = "extra_id"
+        private const val EXTRA_DLNA_URL = "dlna_url"
+        private const val EXTRA_DLNA_MIME = "dlna_mime"
 
         fun intent(context: Context, itemId: Long, versionId: Long?, start: StartRequest, title: String): Intent =
             Intent(context, PlayerActivity::class.java)
                 .putExtra(EXTRA_ITEM_ID, itemId)
                 .putExtra(EXTRA_VERSION_ID, versionId ?: -1L)
                 .putExtra(EXTRA_START, start.name)
+                .putExtra(EXTRA_TITLE, title)
+
+        /** Plays a video file from a media server on the home network, by its address, from the start. */
+        fun dlnaIntent(context: Context, url: String, mimeType: String?, title: String): Intent =
+            Intent(context, PlayerActivity::class.java)
+                .putExtra(EXTRA_DLNA_URL, url)
+                .putExtra(EXTRA_DLNA_MIME, mimeType)
                 .putExtra(EXTRA_TITLE, title)
 
         /** Plays one of the item's extras, such as its trailer, from the start. */

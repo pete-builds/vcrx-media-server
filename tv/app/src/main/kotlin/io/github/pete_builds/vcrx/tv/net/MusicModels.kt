@@ -4,6 +4,7 @@ package io.github.pete_builds.vcrx.tv.net
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 data class MusicArtist(
@@ -48,9 +49,11 @@ data class MusicStream(
     @SerialName("mime_type") val mimeType: String? = null,
     val decision: String = "",
     val reason: String = "",
+    /** Set by the app, never by the server: false for a home network file whose server says it answers no byte ranges. */
+    @Transient val byteRanges: Boolean = true,
 ) {
     /** A converted stream answers no byte ranges, so it cannot seek in place. */
-    val seekable: Boolean get() = protocol != "converted"
+    val seekable: Boolean get() = protocol != "converted" && byteRanges
 }
 
 @Serializable

@@ -26,6 +26,9 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.pete_builds.vcrx.mobile.AppGraph
+import io.github.pete_builds.vcrx.mobile.dlna.DlnaMediaSourceFactory
+import io.github.pete_builds.vcrx.mobile.dlna.DlnaUri
+import io.github.pete_builds.vcrx.mobile.dlna.HomeNetworkAccess
 import io.github.pete_builds.vcrx.mobile.graph
 import io.github.pete_builds.vcrx.mobile.music.BookSeek
 import io.github.pete_builds.vcrx.mobile.music.BookSpan
@@ -71,6 +74,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -137,7 +141,15 @@ class PlaybackService : MediaLibraryService() {
         app = graph
         refreshStreamOnly()
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(app.downloads.readingFactory { trackListens.dataSource(bookListens.dataSource(it)) }))
+            // Files from other media servers on the home network play as single files
+            // through the DLNA client only (no VCRX sign-in or headers, no playlists);
+            // everything else as before.
+            .setMediaSourceFactory(
+                DlnaMediaSourceFactory(
+                    DefaultMediaSourceFactory(app.downloads.readingFactory { trackListens.dataSource(bookListens.dataSource(it)) }),
+                    app.dlnaHttp,
+                ),
+            )
             .setAudioAttributes(attributes(AudioKind.Music), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -145,6 +157,9 @@ class PlaybackService : MediaLibraryService() {
             .setSeekForwardIncrementMs(PodcastPlayback.SKIP_FORWARD_MS)
             .build()
         player.addListener(listenTracker)
+        // A profile switch or sign-out stops a Home network queue: the next person
+        // may be a kid, and Android Auto could otherwise drive it on.
+        scope.launch { app.sessionGeneration.drop(1).collect { stopHomeNetwork() } }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaLibrarySession.Builder(this, player, Callback()).setSessionActivity(open).build()
         startTicker()
@@ -169,6 +184,13 @@ class PlaybackService : MediaLibraryService() {
         session = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun stopHomeNetwork() {
+        val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+        if (!HomeNetworkAccess.holdsHomeNetwork(ids)) return
+        player.stop()
+        player.clearMediaItems()
     }
 
     private fun kindOf(item: MediaItem?): AudioKind = item?.mediaId?.let { BrowseId.audioKind(it) } ?: AudioKind.Music
@@ -539,7 +561,7 @@ class PlaybackService : MediaLibraryService() {
             endListen()
             closeUnplayed()
             refreshStreamOnly()
-            val r = resolve(idsFor(mediaItems), startIndex)
+            val r = dlnaQueue(controller, mediaItems, startIndex) ?: resolve(idsFor(mediaItems), startIndex)
             apply(r)
             val position = r.positionMs ?: if (r.index == startIndex) startPositionMs else C.TIME_UNSET
             MediaSession.MediaItemsWithStartPosition(r.items, r.index.coerceAtLeast(0), position)
@@ -550,7 +572,7 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> = scope.future {
-            resolve(idsFor(mediaItems), 0).items.toMutableList()
+            (dlnaQueue(controller, mediaItems, 0) ?: resolve(idsFor(mediaItems), 0)).items.toMutableList()
         }
     }
 
@@ -864,6 +886,45 @@ class PlaybackService : MediaLibraryService() {
         return Resolved(items, tracks.indexOfFirst { it.n == n }.coerceAtLeast(0))
     }
 
+    /**
+     * Files from a media server on the home network, as the Home network
+     * screens queue them: each id carries the file's address, which must
+     * still be a LAN address ([BrowseId.parse]), and the title, artist and
+     * album come from the request. No listen opens in Activity and no place
+     * is saved (they are not VCRX items), and no artwork is fetched for the
+     * notification. Only the app's own screens may ask, and only while this
+     * session may have Home network ([HomeNetworkAccess.mayPlay]); Android
+     * Auto, another app, a kid profile or an invited device gets nothing.
+     * Null when [items] are not all such files.
+     */
+    private fun dlnaQueue(controller: MediaSession.ControllerInfo, items: List<MediaItem>, startIndex: Int): Resolved? {
+        if (items.isEmpty()) return null
+        if (items.any { BrowseId.parse(it.mediaId) is BrowseId.DlnaTrack || it.mediaId.startsWith("dlna:") } &&
+            !HomeNetworkAccess.mayPlay(controller.packageName, packageName, app.homeNetworkAllowed())
+        ) {
+            return Resolved(emptyList(), 0)
+        }
+        val urls = items.map { (BrowseId.parse(it.mediaId) as? BrowseId.DlnaTrack)?.url ?: return null }
+        val queue = items.zip(urls).take(MAX_DLNA_QUEUE).map { (asked, url) ->
+            val m = asked.mediaMetadata
+            MediaItem.Builder()
+                .setMediaId(BrowseId.dlnaTrack(url))
+                .setUri(Uri.parse(DlnaUri.wrap(url) ?: return null))
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(m.title?.toString()?.take(200) ?: "Untitled")
+                        .setArtist(m.artist?.toString()?.take(120))
+                        .setAlbumTitle(m.albumTitle?.toString()?.take(120))
+                        .setIsBrowsable(false)
+                        .setIsPlayable(true)
+                        .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                        .build(),
+                )
+                .build()
+        }
+        return Resolved(queue, startIndex.coerceIn(0, queue.lastIndex))
+    }
+
     private fun item(trackId: Long, title: String, artist: String, album: String, albumId: Long, path: String, cacheKey: String?): MediaItem {
         val art = ArtworkProvider.uri(this, ArtRef(ArtRef.ALBUM, albumId))
         return MediaItem.Builder()
@@ -975,6 +1036,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        /** The most home network files one queue holds: a folder's audio, from where the press was. */
+        const val MAX_DLNA_QUEUE = 1_000
+
         const val EXTRA_TRACK_ID = "vcrx.track_id"
         const val EXTRA_BOOK_ID = "vcrx.book_id"
         const val EXTRA_FILE_ID = "vcrx.file_id"

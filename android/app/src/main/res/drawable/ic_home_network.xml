@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Home network: one box wired to two below it (as the TV's AppIcons.HomeNetwork). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9,2L15,2L15,7L9,7Z M11.25,7L12.75,7L12.75,11L11.25,11Z M4.25,11L19.75,11L19.75,12.5L4.25,12.5Z M4.25,12.5L5.75,12.5L5.75,15L4.25,15Z M18.25,12.5L19.75,12.5L19.75,15L18.25,15Z M2,15L8,15L8,20L2,20Z M16,15L22,15L22,20L16,20Z" />
+</vector>

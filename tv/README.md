@@ -149,6 +149,10 @@ The settings for trailers and skip intro are stored already (`Preferences.traile
 
 Pressing Home during playback ends the session and saves the position. The final stop event is written to disk before it is sent and retried on the next launch if the network was down.
 
+## Home network (other DLNA servers)
+
+Home network, under More in the rail, lists the other DLNA media servers on the network (a NAS, for example) and browses them with the D-pad: a folder opens below, a video plays full screen in the usual player with its own audio and subtitle tracks, and a song plays the folder's songs from there on Now Playing. It plays straight from that server, never through VCRX, so it keeps no watch state or Activity, and seeking works where that server answers byte ranges. VCRX's own DLNA server is left out when it is the server this TV is signed in to. The client is `dlna/` (the phone has a copy); its address rules and limits are in [SECURITY-AND-PRIVACY.md](../docs/SECURITY-AND-PRIVACY.md). Not shown on a kid profile or an invited device.
+
 ## Files the TV cannot play directly
 
 Every play request says the app takes a converted stream (`fmp4_stream`). When the server's decision is anything but direct play, it answers with protocol `fmp4`: a fragmented MP4 piped from ffmpeg, with the video copied (or re-encoded once the server can) and the audio copied or converted to AAC. The app plays it as a progressive stream. It cannot be seeked by byte range, so every seek (left, right, the 10 s buttons) asks `GET /api/v1/playback/sessions/{id}/seek` where a stream from that point starts, a keyframe at or before it, and opens a new stream there. The position on screen and in every playback event is that start plus the player's own time, so resume points and Activity read the same as direct play.
@@ -210,6 +214,7 @@ tv/
     caps/                 capability probe and the MIME and profile to FFprobe name mapping
     ui/                   Compose for TV screens, brand components, theme
     player/               player activity, controller, event reporter, chrome
+    dlna/                 DLNA client for Home network: SSDP, descriptions, Browse and DIDL-Lite, address rules
   app/src/test/           JVM unit tests (mapping, merge rules, contract decoding, events)
   scripts/                emulator smoke test
 ```
