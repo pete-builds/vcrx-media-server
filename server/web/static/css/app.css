@@ -668,6 +668,11 @@ a.link:hover { text-decoration: underline; }
 .dlna-libraries { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; margin: 0; }
 .dlna .notice { border-left: 3px solid var(--accent); padding: 8px 12px; background: var(--surface); }
 .dlna .dlna-error { border-left-color: var(--bad); }
+.discovery-form { display: grid; gap: 10px; margin: 20px 0; }
+.discovery-form p { margin: 0; }
+.discovery dd code { overflow-wrap: anywhere; }
+.discovery .notice { border-left: 3px solid var(--accent); padding: 8px 12px; background: var(--surface); }
+.discovery .discovery-error { border-left-color: var(--bad); }
 /* Settings > IPTV */
 .iptv-sources code.iptv-where { overflow-wrap: anywhere; font-size: 13px; }
 .iptv-error { color: var(--bad); font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }

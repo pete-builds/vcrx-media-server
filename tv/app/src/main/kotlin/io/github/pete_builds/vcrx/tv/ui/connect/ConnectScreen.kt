@@ -28,6 +28,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import io.github.pete_builds.vcrx.tv.AppGraph
 import io.github.pete_builds.vcrx.tv.R
+import io.github.pete_builds.vcrx.tv.discovery.rememberFoundServers
 import io.github.pete_builds.vcrx.tv.net.ApiException
 import io.github.pete_builds.vcrx.tv.net.ServerAddress
 import io.github.pete_builds.vcrx.tv.ui.LocalAppActions
@@ -144,6 +145,9 @@ fun ConnectScreen() {
         Unit
     }
     val submit = { vm.connect(onEmpty = typeFirst) { needsLogin -> if (needsLogin) actions.toLogin() else actions.toBrowse() } }
+    // VCRX servers on this network, found while this screen is open. None
+    // found (or no permission, or no Wi-Fi) shows nothing, and typing works.
+    val found = rememberFoundServers()
 
     Box(Modifier.fillMaxSize().padding(48.dp), contentAlignment = Alignment.Center) {
         Column(Modifier.width(560.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -155,6 +159,20 @@ fun ConnectScreen() {
                 color = Accent,
                 modifier = Modifier.padding(top = 12.dp),
             )
+            if (found.isNotEmpty()) {
+                Label("Servers on this network", style = MaterialTheme.typography.labelLarge, color = Gray)
+                // One press fills in the address and connects, exactly as typing it would.
+                for (server in found) {
+                    BrandButton(
+                        "${server.name} \u00b7 ${server.address}",
+                        onClick = {
+                            vm.address = server.address
+                            submit()
+                        },
+                        enabled = !vm.busy,
+                    )
+                }
+            }
             TvTextField(
                 value = vm.address,
                 onValueChange = { vm.address = it },

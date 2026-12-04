@@ -2472,6 +2472,47 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /api/v1/admin/mdns:
+    get:
+      operationId: adminMDNS
+      summary: >-
+        Whether the TV and phone apps can find this server on the home network: mDNS (_vcrx._tcp) on UDP 5353, IPv4
+        only, on the home interfaces (the same choice DLNA makes). It answers only for this server's own names, and its
+        TXT record carries only the server's name, id, version, port and path. On by default (mdns.enabled in
+        vcrx.yaml, VCRX_MDNS) until an admin chooses here. error holds why it last could not start (UDP 5353 held, no
+        home network interface), until a switch works.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MDNSStatus" }
+        "403": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: adminSetMDNS
+      summary: >-
+        Turn finding the server on the network on or off, applied at once without a restart, and keep the choice over
+        the vcrx.yaml default. Turning it off sends a goodbye so the apps drop the server at once. 400 when enabled is
+        missing. 409 mdns_unavailable when it cannot be turned on (UDP 5353 held by a program that does not share it, no
+        home network interface): nothing is saved and it stays off.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: The setting and state as they now stand.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MDNSStatus" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   # Music libraries (kind music): artists, albums and tracks, live shows
   # included. Every route goes through the caller's library grants, like video;
   # a library that is not granted, or not a music library, answers 404.
@@ -3965,6 +4006,7 @@ components:
         profile_picker: { type: boolean, description: "True when this client should show the profile picker (GET /api/v1/profiles, POST /api/v1/auth/switch) instead of signing in automatically; POST /api/v1/auth/auto then answers 409 choose_profile." }
         setup_needed: { type: boolean, description: "True when the server has no account yet and this client is on its local network: show first-run setup (POST /api/v1/setup) instead of sign-in." }
         trailers_youtube: { type: boolean, description: "True when the admin turned on YouTube trailers (trailers_youtube, with a TMDb key): details may carry a trailer with source youtube." }
+        server_id: { type: string, pattern: "^[0-9a-f]{32}$", description: "The server's stable identity: random, made once, and the same as the id in its mDNS TXT record (_vcrx._tcp), so an app can tell two servers with one name apart." }
     AutoLoginRequest:
       type: object
       required: [device]
@@ -4777,6 +4819,31 @@ components:
               description: How many webhook URLs take the newsletter; 0 when none is set or webhook_events leaves newsletter out.
             last_sent: { type: [integer, "null"], description: When the last week was handled, or the settings last saved. }
             next_send: { type: [integer, "null"], description: Null while off. }
+    MDNSStatus:
+      type: object
+      required: [enabled, running, default, chosen, service_type, instance, host, port, mdns_port, interfaces]
+      properties:
+        enabled: { type: boolean, description: "Whether it should run: the admin's choice, or the vcrx.yaml default until one is made." }
+        running: { type: boolean }
+        default: { type: boolean, description: "mdns.enabled from vcrx.yaml (VCRX_MDNS); true when unset." }
+        chosen: { type: boolean, description: "True once an admin has switched it here; the choice then holds over the default." }
+        service_type: { type: string, const: _vcrx._tcp }
+        instance: { type: string, description: "The advertised instance name: the server name and the start of its id, so two servers with one name differ." }
+        host: { type: string, description: "The host name its A record answers for, vcrx-<id>.local." }
+        port: { type: integer, description: The main server port the apps connect to. }
+        mdns_port: { type: integer, const: 5353 }
+        interfaces:
+          type: array
+          description: Where it is advertised, or would be if turned on now.
+          items:
+            type: object
+            required: [name, address, subnet]
+            properties:
+              name: { type: string }
+              address: { type: string }
+              subnet: { type: string, description: Only devices in this subnet are answered. }
+        interfaces_error: { type: string }
+        error: { type: string }
     DLNASettings:
       type: object
       required: [enabled, port, library_ids]

@@ -223,3 +223,38 @@ func TestMaxTranscodeHeightFromYAML(t *testing.T) {
 		t.Fatalf("yaml: %d %v", c.MaxTranscodeHeight, err)
 	}
 }
+
+// Finding the server on the network is on unless vcrx.yaml or VCRX_MDNS turns
+// it off; the env overrides the file, and interface names are checked.
+func TestMDNSDefaultsOn(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("VCRX_CONFIG_DIR", dir)
+	write := func(s string) {
+		if err := os.WriteFile(filepath.Join(dir, "vcrx.yaml"), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := Load()
+	if err != nil || !c.MDNSEnabled() || len(c.MDNS.Interfaces) != 0 {
+		t.Fatalf("default: %v %+v", err, c.MDNS)
+	}
+	write("mdns:\n  enabled: false\n  interfaces: [eth0]\n")
+	if c, err = Load(); err != nil || c.MDNSEnabled() || len(c.MDNS.Interfaces) != 1 || c.MDNS.Interfaces[0] != "eth0" {
+		t.Fatalf("yaml off: %v %+v", err, c.MDNS)
+	}
+	t.Setenv("VCRX_MDNS", "true")
+	t.Setenv("VCRX_MDNS_INTERFACES", "eno1, wlan0")
+	if c, err = Load(); err != nil || !c.MDNSEnabled() || len(c.MDNS.Interfaces) != 2 || c.MDNS.Interfaces[1] != "wlan0" {
+		t.Fatalf("env on: %v %+v", err, c.MDNS)
+	}
+	t.Setenv("VCRX_MDNS", "sometimes")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "VCRX_MDNS") {
+		t.Fatalf("a VCRX_MDNS that is not a boolean: %v", err)
+	}
+	t.Setenv("VCRX_MDNS", "")
+	t.Setenv("VCRX_MDNS_INTERFACES", "")
+	write("mdns:\n  interfaces: [\"eth0:1\"]\n")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "mdns.interfaces") {
+		t.Fatalf("a bad interface name: %v", err)
+	}
+}

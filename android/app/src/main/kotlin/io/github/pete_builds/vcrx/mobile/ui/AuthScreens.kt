@@ -42,6 +42,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.pete_builds.vcrx.mobile.R
 import io.github.pete_builds.vcrx.mobile.data.DeviceInfo
+import io.github.pete_builds.vcrx.mobile.discovery.rememberFoundServers
 import io.github.pete_builds.vcrx.mobile.graph
 import io.github.pete_builds.vcrx.mobile.net.ApiException
 import io.github.pete_builds.vcrx.mobile.net.AutoLoginRequest
@@ -104,7 +105,36 @@ fun ConnectScreen(onConnected: (profilePicker: Boolean) -> Unit, onInvite: () ->
         }
     }
 
+    // Typed or picked, an address goes the same way: checked, then connected.
+    fun submit() {
+        val base = ServerAddress.normalize(address)
+        when {
+            base == null -> error = "That is not a server address."
+            ServerAddress.cleartextToPublicHost(base) -> cleartext = base
+            else -> connect(base)
+        }
+    }
+
+    // VCRX servers on this network, found while this screen is open. None
+    // found (or no permission, or no Wi-Fi) shows nothing, and typing works.
+    val found = rememberFoundServers()
+
     AuthFrame("Connect to your server") {
+        if (found.isNotEmpty()) {
+            Text("Servers on this network", style = MaterialTheme.typography.titleMedium)
+            for (server in found) {
+                BrandButton(
+                    "${server.name} \u00b7 ${server.address}",
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        address = server.address
+                        submit()
+                    },
+                )
+            }
+            Text("Or type its address.", color = Brand.Muted)
+        }
         Text("The address of your VCRX server, such as 192.168.1.20 on your home network or an https address.", color = Brand.Muted)
         OutlinedTextField(
             value = address,
@@ -115,14 +145,7 @@ fun ConnectScreen(onConnected: (profilePicker: Boolean) -> Unit, onInvite: () ->
             modifier = Modifier.fillMaxWidth(),
         )
         ErrorLine(error)
-        BrandButton("Connect", enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
-            val base = ServerAddress.normalize(address)
-            when {
-                base == null -> error = "That is not a server address."
-                ServerAddress.cleartextToPublicHost(base) -> cleartext = base
-                else -> connect(base)
-            }
-        })
+        BrandButton("Connect", enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = { submit() })
         QuietButton("Open an invite link", onClick = onInvite, modifier = Modifier.fillMaxWidth())
     }
 

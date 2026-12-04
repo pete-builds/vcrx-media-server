@@ -3,7 +3,6 @@ package dlna
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -207,7 +206,7 @@ func (d *ssdpServer) serve() {
 			continue
 		}
 		ts := matchST(d.svc.uuid, st)
-		if len(ts) == 0 || !d.svc.limit.allow(src.Addr().Unmap()) {
+		if len(ts) == 0 || !d.svc.limit.Allow(src.Addr().Unmap()) {
 			continue
 		}
 		select {
@@ -300,15 +299,4 @@ func (d *ssdpServer) announce(nts string) {
 			}
 		}
 	}
-}
-
-// listenUDP binds the SSDP socket with address reuse, so VCRX can share UDP
-// 1900 with another media server on the same host.
-func listenUDP(addr string) (*net.UDPConn, error) {
-	lc := net.ListenConfig{Control: reuseControl}
-	pc, err := lc.ListenPacket(context.Background(), "udp4", addr)
-	if err != nil {
-		return nil, err
-	}
-	return pc.(*net.UDPConn), nil
 }

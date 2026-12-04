@@ -208,23 +208,23 @@ func TestLimiter(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1000, 0)
 	l := newLimiter()
-	l.now = func() time.Time { return now }
+	l.SetClock(func() time.Time { return now })
 	a, b := netip.MustParseAddr("192.168.1.50"), netip.MustParseAddr("192.168.1.51")
 	for i := range perSourceBurst {
-		if !l.allow(a) {
+		if !l.Allow(a) {
 			t.Fatalf("search %d from a refused inside its burst", i+1)
 		}
 	}
-	if l.allow(a) {
+	if l.Allow(a) {
 		t.Fatal("a got past its burst")
 	}
-	if !l.allow(b) {
+	if !l.Allow(b) {
 		t.Fatal("b refused because a used up its own tokens")
 	}
 	now = now.Add(time.Second)
 	got := 0
 	for range 5 {
-		if l.allow(a) {
+		if l.Allow(a) {
 			got++
 		}
 	}
@@ -233,12 +233,12 @@ func TestLimiter(t *testing.T) {
 	}
 	// The whole LAN: enough sources to drain the global bucket.
 	m := newLimiter()
-	m.now = func() time.Time { return now }
+	m.SetClock(func() time.Time { return now })
 	allowed := 0
 	for i := range 64 {
 		src := netip.AddrFrom4([4]byte{192, 168, 1, byte(i + 1)})
 		for range perSourceBurst {
-			if m.allow(src) {
+			if m.Allow(src) {
 				allowed++
 			}
 		}
@@ -246,11 +246,11 @@ func TestLimiter(t *testing.T) {
 	if allowed != globalBurst {
 		t.Fatalf("all sources together got %d, want the global burst %d", allowed, globalBurst)
 	}
-	if m.allow(netip.MustParseAddr("192.168.1.200")) {
+	if m.Allow(netip.MustParseAddr("192.168.1.200")) {
 		t.Fatal("a new source got past an empty global bucket")
 	}
 	now = now.Add(time.Second)
-	if !m.allow(netip.MustParseAddr("192.168.1.200")) {
+	if !m.Allow(netip.MustParseAddr("192.168.1.200")) {
 		t.Fatal("the global bucket did not refill")
 	}
 }
