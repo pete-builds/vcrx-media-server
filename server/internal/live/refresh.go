@@ -168,6 +168,18 @@ func (r *Refresher) snapshot() []activeSource {
 	return append([]activeSource(nil), r.active...)
 }
 
+// scheduled reports whether the schedule reads this source.
+func (r *Refresher) scheduled(id int64) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, src := range r.active {
+		if src.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // hold takes the source's slot, waiting for a read of it already running.
 func (r *Refresher) hold(ctx context.Context, id int64) (func(), error) {
 	r.busyMu.Lock()
@@ -257,8 +269,13 @@ func (r *Refresher) RefreshGuides(ctx context.Context) {
 // ReadNow reads one source's playlist, then its guide, which matches the
 // channels just read, then any new logos. A failed read is recorded on the
 // source (last_error, guide_error), not returned: it is the playlist's
-// problem, not the caller's. ErrNotFound is a source that does not exist.
+// problem, not the caller's. ErrNotFound is a source that does not exist or
+// is not read on schedule: a vcrx.yaml source the file no longer lists stays
+// retired, its channels gone, rather than come back on a click.
 func (r *Refresher) ReadNow(ctx context.Context, id int64) error {
+	if !r.scheduled(id) {
+		return ErrNotFound
+	}
 	if err := r.Refresh(ctx, id); errors.Is(err, ErrNotFound) {
 		return err
 	}

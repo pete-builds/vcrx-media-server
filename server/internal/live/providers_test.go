@@ -393,6 +393,13 @@ func TestARestartKeepsProvidersAddedInSettings(t *testing.T) {
 	if src := g.source(t, yaml); !src.Retired {
 		t.Errorf("the dropped vcrx.yaml source is not marked retired: %+v", src)
 	}
+	// Read now on it is refused, and its channels stay gone.
+	if err := g.r.ReadNow(ctx, yaml); !errors.Is(err, ErrNotFound) {
+		t.Errorf("ReadNow on a retired vcrx.yaml source: %v, want ErrNotFound", err)
+	}
+	if got, _ := g.s.Channels(ctx, true); strings.Contains(names(got), "Yaml News") {
+		t.Errorf("a retired source's channels came back: %q", names(got))
+	}
 	if src := g.source(t, id); src.Retired {
 		t.Errorf("the provider added here is marked retired: %+v", src)
 	}

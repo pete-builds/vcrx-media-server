@@ -136,7 +136,8 @@ export async function iptvTab(body) {
           }
           await draw();
         });
-        const buttons = [read];
+        // A vcrx.yaml source the file dropped is never read again.
+        const buttons = src.retired ? [] : [read];
         if (src.origin === "admin") {
           const edit = h("button", { class: "btn btn-small", type: "button" }, "Edit");
           edit.addEventListener("click", () => {
