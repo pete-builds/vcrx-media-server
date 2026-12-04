@@ -1080,13 +1080,30 @@ func TestASaveIsPublishedAfterTheRequestDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.r.reloadMu.Lock() // another save's reload, slow
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	nine := 9
 	done := make(chan error, 1)
 	go func() { done <- g.r.Edit(ctx, id, ProviderEdit{MaxStreams: &nine}) }()
-	<-ctx.Done()
-	time.Sleep(100 * time.Millisecond)
+	// Once the edit has committed (it is then waiting on reloadMu), the
+	// request ends: on a loaded machine the commit alone may take a while.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var limit int
+		if err := g.s.DB.QueryRow(`SELECT max_streams FROM live_sources WHERE id = ?`, id).Scan(&limit); err != nil {
+			g.r.reloadMu.Unlock()
+			t.Fatal(err)
+		}
+		if limit == 9 {
+			break
+		}
+		if time.Now().After(deadline) {
+			g.r.reloadMu.Unlock()
+			t.Fatal("the edit never committed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
 	g.r.reloadMu.Unlock()
 	if err := <-done; err != nil {
 		t.Errorf("the edit was saved but reported %v", err)
