@@ -50,12 +50,18 @@ type guideRow struct {
 
 // GuideURL is a source's guide location, or "" when it has none.
 func (s *Store) GuideURL(ctx context.Context, sourceID int64) (string, error) {
+	loc, _, err := s.guideOf(ctx, sourceID)
+	return loc, err
+}
+
+// guideOf is a source's guide location ("" for none) and where the source comes from.
+func (s *Store) guideOf(ctx context.Context, sourceID int64) (loc, origin string, err error) {
 	var url sql.NullString
-	err := s.DB.QueryRowContext(ctx, `SELECT guide_url FROM live_sources WHERE id = ?`, sourceID).Scan(&url)
+	err = s.DB.QueryRowContext(ctx, `SELECT guide_url, origin FROM live_sources WHERE id = ?`, sourceID).Scan(&url, &origin)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return "", "", ErrNotFound
 	}
-	return url.String, err
+	return url.String, origin, err
 }
 
 // guideTargets are a source's channels by lowercased tvg-id and by
@@ -129,7 +135,12 @@ var errTooManyPrograms = errors.New("too many programmes")
 // RefreshGuide reads one source's guide, if it has one, into the programs
 // table. A failure is recorded on the source and leaves the guide as it was.
 func (r *Refresher) RefreshGuide(ctx context.Context, sourceID int64) error {
-	loc, err := r.Store.GuideURL(ctx, sourceID)
+	release, err := r.hold(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	loc, origin, err := r.Store.guideOf(ctx, sourceID)
 	if err != nil || loc == "" {
 		return err
 	}
@@ -137,7 +148,7 @@ func (r *Refresher) RefreshGuide(ctx context.Context, sourceID int64) error {
 	if err != nil {
 		return err
 	}
-	body, err := r.open(ctx, loc, "guide")
+	body, err := r.open(ctx, loc, "guide", origin == OriginAdmin)
 	if err != nil {
 		_ = r.Store.guideFailed(ctx, sourceID, err.Error())
 		return err
@@ -185,6 +196,7 @@ func (r *Refresher) RefreshGuide(ctx context.Context, sourceID int64) error {
 		return nil
 	}
 	if err := ParseXMLTV(body, onChannel, onProgramme); err != nil && !errors.Is(err, errTooManyPrograms) {
+		err = guideReadError(err)
 		_ = r.Store.guideFailed(ctx, sourceID, err.Error())
 		return err
 	}
@@ -194,8 +206,13 @@ func (r *Refresher) RefreshGuide(ctx context.Context, sourceID int64) error {
 // open reads a playlist or guide location: a file the admin named, or a URL
 // fetched with a bare GET (no cookies, no credentials beyond what the URL
 // itself carries). what names it in errors, which never repeat the URL.
-func (r *Refresher) open(ctx context.Context, loc, what string) (io.ReadCloser, error) {
-	if !strings.HasPrefix(loc, "http://") && !strings.HasPrefix(loc, "https://") {
+// confined is a provider added in Settings, whose file must lie under
+// FileRoots (vcrx.yaml's are the operator's own).
+func (r *Refresher) open(ctx context.Context, loc, what string, confined bool) (io.ReadCloser, error) {
+	if !isURL(loc) {
+		if confined {
+			return r.openConfined(loc, what)
+		}
 		f, err := os.Open(loc) //nolint:gosec // the admin names this file in vcrx.yaml
 		if err != nil {
 			return nil, fmt.Errorf("open the %s file: %w", what, err)

@@ -36,7 +36,7 @@ export async function liveView() {
   const data = await api("/live/channels");
   const channels = data.channels || [];
   if (!channels.length) {
-    return { el: h("div", { class: "empty" }, "No channels. An admin lists playlists under live_tv in vcrx.yaml, and grants IPTV in Settings, Users."), title: "IPTV" };
+    return { el: h("div", { class: "empty" }, "No channels. An admin adds an IPTV provider in Settings, IPTV, and grants IPTV in Settings, Users."), title: "IPTV" };
   }
   const now = Date.now();
   const list = h("div", { class: "live-list" }, channels.map((c) => channelRow(c, now)));

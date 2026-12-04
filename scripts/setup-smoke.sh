@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the server, starts it with no account and no config on 127.0.0.1, and
-# drives first-run setup, then adding a library, in headless Chrome
-# (scripts/setup-smoke.mjs). Needs ffmpeg. Run from
+# drives first-run setup, then adding a library, then adding and removing an
+# IPTV provider, in headless Chrome (scripts/setup-smoke.mjs). Needs ffmpeg. Run from
 # anywhere: scripts/setup-smoke.sh. Port: VCRX_SETUP_PORT (3753).
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -38,7 +38,7 @@ VCRX is a self-hosted media server with its own Google TV app, built from scratc
 | **Audiobooks** | Books in one file with chapters or a folder of files, author, narrator and series, one saved place per book, speed and a sleep timer, Continue listening on Home and the TV, and a dashboard of each library's series and authors on the web and the phone. |
 | **Podcasts** (optional) | Subscribe by RSS feed URL or OPML, new episodes every few hours, your place saved per person, played through the server so devices never contact podcast hosts. A dashboard on the web and the phone, and, if you turn search on, Apple's directory and Popular rows for the categories each person picks. |
 | **Live Music Archive** (optional) | Search archive.org's live recordings by band, browse a band's shows by year, and stream them through the server in the web app. Nothing is downloaded or kept. |
-| **IPTV** (in progress) | Your own M3U playlists and XMLTV guides, with one shared pull per channel. |
+| **IPTV** (in progress) | Your own M3U playlists and XMLTV guides, added in Settings or in `vcrx.yaml`, with one shared pull per channel. |
 | **Clients** | A web app built into the server, the Google TV app, an Android phone and tablet app with downloads for offline playback and Android Auto, and a REST API described by an OpenAPI 3.1 spec. |
 
 Every feature in detail: [docs/FEATURES.md](docs/FEATURES.md).

@@ -235,6 +235,8 @@ async function main() {
     ["/settings/newsletter", ".newsletter-form"],
     // DLNA: off on the dev server; the form lists every library to tick.
     ["/settings/dlna", ".dlna-form .dlna-libraries input[type=checkbox]"],
+    // IPTV providers: none on the dev server, so the list says so above the add form.
+    ["/settings/iptv", ".iptv-add input[name=playlist]"],
     // Music: artists, albums, live shows, an album's tracklist, an artist, and
     // music in search results.
     ...(ids.music ? [

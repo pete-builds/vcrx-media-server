@@ -81,6 +81,9 @@ server_name: VCRX
 # max_streams (4) channels at once; a source's own max_streams is its
 # provider's connection limit. A playlist from the internet may only name
 # streams on public addresses.
+# Providers can also be added in the web app (Settings > IPTV), with no
+# restart: those live in the database, not here. The sources listed here show
+# there read-only, and the refresh hours and max_streams below apply to both.
 #live_tv:
 #  refresh_hours: 12
 #  guide_refresh_hours: 6
