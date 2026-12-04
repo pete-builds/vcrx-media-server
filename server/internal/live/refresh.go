@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -32,7 +33,9 @@ type SourceSpec struct {
 
 // Refresher reads each playlist when the server starts and then every
 // Interval, caches channel logos under LogoDir, and reads each guide after
-// its playlist and then every GuideInterval.
+// its playlist and then every GuideInterval. The playlists are vcrx.yaml's
+// (Sources) and the providers an admin adds in Settings (Add, Edit, Remove),
+// which take effect without a restart.
 type Refresher struct {
 	Store         *Store
 	Sources       []SourceSpec
@@ -46,13 +49,48 @@ type Refresher struct {
 	// Logos fetches logo URLs, which come from inside a playlist the admin
 	// may not have written: public addresses only (PublicOnlyClient).
 	Logos *http.Client
+	// FileRoots are the only folders a provider added in Settings may name a
+	// playlist or guide file in: the config folder and the media roots. A
+	// file is checked against them when it is saved and again at every read,
+	// symlinks resolved. vcrx.yaml's own files are the operator's and are not.
+	FileRoots []string
 
-	ids  map[string]int64
-	maxs map[int64]int
+	// mu guards ids, active and maxs, which Register and every Add, Edit and
+	// Remove replace while the refresh loops and the watch path read them.
+	mu sync.RWMutex
+	// ids are vcrx.yaml's sources by name.
+	ids map[string]int64
+	// active are the sources read on schedule: vcrx.yaml's and the admin's.
+	active []activeSource
+	maxs   map[int64]int
+
+	// reloadMu makes each reload's query and swap one step, so two saves
+	// that finish together cannot publish an older read of the table last.
+	reloadMu sync.Mutex
+	// afterReloadQuery, when a test sets it, runs between a reload's query
+	// and its swap.
+	afterReloadQuery func()
+
+	// busy holds one slot per source, so two reads of one playlist (the
+	// schedule and an admin's save), or a read and a save, never interleave.
+	busyMu sync.Mutex
+	busy   map[int64]chan struct{}
 }
 
-// SourceMax is a source's max_streams, 0 for none.
-func (r *Refresher) SourceMax(id int64) int { return r.maxs[id] }
+// activeSource is a source the schedule reads.
+type activeSource struct {
+	ID       int64
+	Name     string
+	HasGuide bool
+}
+
+// SourceMax is a source's connection limit (max_streams), 0 for none. A
+// provider's limit changed in Settings applies to the next stream started.
+func (r *Refresher) SourceMax(id int64) int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.maxs[id]
+}
 
 // Limits on what a refresh downloads.
 const (
@@ -63,18 +101,23 @@ const (
 // DefaultInterval is how often playlists are read when vcrx.yaml does not say.
 const DefaultInterval = 12 * time.Hour
 
-// Register records the sources from vcrx.yaml, matched by name.
+// Register records the sources from vcrx.yaml, matched by name, retires the
+// channels of any vcrx.yaml source no longer listed there, and loads the
+// providers added in Settings beside them.
 func (r *Refresher) Register(ctx context.Context) error {
-	r.ids, r.maxs = map[string]int64{}, map[int64]int{}
+	ids := map[string]int64{}
 	for _, src := range r.Sources {
-		id, err := r.Store.EnsureSource(ctx, src.Name, src.Location, src.Guide)
+		id, tookOver, err := r.Store.ensureConfig(ctx, src)
 		if err != nil {
 			return fmt.Errorf("live_tv source %q: %w", src.Name, err)
 		}
-		r.ids[src.Name], r.maxs[id] = id, src.MaxStreams
+		if tookOver {
+			r.log().Warn("live tv: a provider added in Settings has the name of a vcrx.yaml source; vcrx.yaml's settings replace it", "source", src.Name)
+		}
+		ids[src.Name] = id
 	}
-	keep := make([]int64, 0, len(r.ids))
-	for _, id := range r.ids {
+	keep := make([]int64, 0, len(ids))
+	for _, id := range ids {
 		keep = append(keep, id)
 	}
 	n, err := r.Store.RetireUnlisted(ctx, keep)
@@ -84,17 +127,120 @@ func (r *Refresher) Register(ctx context.Context) error {
 	if n > 0 {
 		r.log().Info("live tv: channels of sources no longer in vcrx.yaml marked gone", "channels", n)
 	}
+	r.mu.Lock()
+	r.ids = ids
+	r.mu.Unlock()
+	return r.reload(ctx)
+}
+
+// reload rebuilds the list the schedule reads and the connection limits from
+// the database: vcrx.yaml's sources as Register matched them, and every
+// provider added in Settings.
+func (r *Refresher) reload(ctx context.Context) error {
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+	r.mu.RLock()
+	ids := r.ids
+	r.mu.RUnlock()
+	active, maxs, err := r.readSchedule(ctx, ids)
+	if err != nil {
+		return err
+	}
+	if r.afterReloadQuery != nil {
+		r.afterReloadQuery()
+	}
+	r.mu.Lock()
+	r.active, r.maxs = active, maxs
+	r.mu.Unlock()
 	return nil
 }
 
+// publish is reload after a save has committed. The save is done whatever
+// happens to the request, so the schedule and limits catch up on a context of
+// their own (a few seconds), not the request's, which may run out while
+// reload waits its turn.
+func (r *Refresher) publish(ctx context.Context) error {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return r.reload(c)
+}
+
+// readSchedule reads the sources the schedule reads and their limits.
+func (r *Refresher) readSchedule(ctx context.Context, ids map[string]int64) ([]activeSource, map[int64]int, error) {
+	rows, err := r.Store.DB.QueryContext(ctx, `SELECT id, name, origin, max_streams, guide_url IS NOT NULL FROM live_sources ORDER BY name`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var active []activeSource
+	maxs := map[int64]int{}
+	for rows.Next() {
+		var src activeSource
+		var origin string
+		var limit int
+		if err := rows.Scan(&src.ID, &src.Name, &origin, &limit, &src.HasGuide); err != nil {
+			return nil, nil, err
+		}
+		if origin == OriginAdmin || ids[src.Name] == src.ID {
+			active = append(active, src)
+			maxs[src.ID] = limit
+		}
+	}
+	return active, maxs, rows.Err()
+}
+
+// snapshot is the sources to read now; a save while a pass runs shows in the next.
+func (r *Refresher) snapshot() []activeSource {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]activeSource(nil), r.active...)
+}
+
+// scheduled reports whether the schedule reads this source.
+func (r *Refresher) scheduled(id int64) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, src := range r.active {
+		if src.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// hold takes the source's slot, waiting for a read of it already running.
+func (r *Refresher) hold(ctx context.Context, id int64) (func(), error) {
+	r.busyMu.Lock()
+	if r.busy == nil {
+		r.busy = map[int64]chan struct{}{}
+	}
+	slot := r.busy[id]
+	if slot == nil {
+		slot = make(chan struct{}, 1)
+		r.busy[id] = slot
+	}
+	r.busyMu.Unlock()
+	// A free slot is taken even by a context that has ended, so the caller
+	// reaches its own read and records why that failed.
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	default:
+	}
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // Start registers the sources, then refreshes them now and every Interval
-// until ctx ends.
+// until ctx ends. It runs with no source too: a provider added in Settings
+// joins the schedule.
 func (r *Refresher) Start(ctx context.Context) error {
 	if err := r.Register(ctx); err != nil {
 		return err
-	}
-	if len(r.Sources) == 0 {
-		return nil
 	}
 	every, guides := r.Interval, r.GuideInterval
 	if every <= 0 {
@@ -127,8 +273,9 @@ func (r *Refresher) Start(ctx context.Context) error {
 // RefreshAll refreshes every source's playlist in turn, then caches any new
 // logos, which can take a while for a thousand channels and so come last.
 func (r *Refresher) RefreshAll(ctx context.Context) {
-	for _, src := range r.Sources {
-		if err := r.Refresh(ctx, r.ids[src.Name]); err != nil && ctx.Err() == nil {
+	for _, src := range r.snapshot() {
+		// ErrNotFound: removed in Settings since the pass began.
+		if err := r.Refresh(ctx, src.ID); err != nil && ctx.Err() == nil && !errors.Is(err, ErrNotFound) {
 			r.log().Warn("live tv: playlist refresh failed", "source", src.Name, "err", err)
 		}
 	}
@@ -137,32 +284,58 @@ func (r *Refresher) RefreshAll(ctx context.Context) {
 
 // FetchAllLogos caches the logos of every source's channels not cached yet.
 func (r *Refresher) FetchAllLogos(ctx context.Context) {
-	for _, src := range r.Sources {
-		r.FetchLogos(ctx, r.ids[src.Name])
+	for _, src := range r.snapshot() {
+		r.FetchLogos(ctx, src.ID)
 	}
 }
 
 // RefreshGuides refreshes every source's guide in turn.
 func (r *Refresher) RefreshGuides(ctx context.Context) {
-	for _, src := range r.Sources {
-		if src.Guide == "" {
+	for _, src := range r.snapshot() {
+		if !src.HasGuide {
 			continue
 		}
-		if err := r.RefreshGuide(ctx, r.ids[src.Name]); err != nil && ctx.Err() == nil {
+		if err := r.RefreshGuide(ctx, src.ID); err != nil && ctx.Err() == nil && !errors.Is(err, ErrNotFound) {
 			r.log().Warn("live tv: guide refresh failed", "source", src.Name, "err", err)
 		}
 	}
+}
+
+// ReadNow reads one source's playlist, then its guide, which matches the
+// channels just read, then any new logos. A failed read is recorded on the
+// source (last_error, guide_error), not returned: it is the playlist's
+// problem, not the caller's. ErrNotFound is a source that does not exist or
+// is not read on schedule: a vcrx.yaml source the file no longer lists stays
+// retired, its channels gone, rather than come back on a click.
+func (r *Refresher) ReadNow(ctx context.Context, id int64) error {
+	if !r.scheduled(id) {
+		return ErrNotFound
+	}
+	if err := r.Refresh(ctx, id); errors.Is(err, ErrNotFound) {
+		return err
+	}
+	_ = r.RefreshGuide(ctx, id)
+	r.FetchLogos(ctx, id)
+	return nil
 }
 
 // Refresh reads one source's playlist into the channels table. A failure is
 // recorded on the source and leaves its channels as they were. Logos are
 // FetchLogos, separately, so a guide need not wait behind them.
 func (r *Refresher) Refresh(ctx context.Context, sourceID int64) error {
-	loc, err := r.Store.SourceURL(ctx, sourceID)
+	release, err := r.hold(ctx, sourceID)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			_ = r.Store.Failed(ctx, sourceID, "the playlist was still being read when this read gave up; it is read again on schedule")
+		}
+		return err
+	}
+	defer release()
+	loc, origin, err := r.Store.playlistOf(ctx, sourceID)
 	if err != nil {
 		return err
 	}
-	entries, truncated, err := r.read(ctx, loc)
+	entries, truncated, err := r.read(ctx, loc, origin == OriginAdmin)
 	if err != nil {
 		_ = r.Store.Failed(ctx, sourceID, err.Error())
 		return err
@@ -176,13 +349,17 @@ func (r *Refresher) Refresh(ctx context.Context, sourceID int64) error {
 	return nil
 }
 
-func (r *Refresher) read(ctx context.Context, loc string) ([]Entry, bool, error) {
-	body, err := r.open(ctx, loc, "playlist")
+func (r *Refresher) read(ctx context.Context, loc string, confined bool) ([]Entry, bool, error) {
+	body, err := r.open(ctx, loc, "playlist", confined)
 	if err != nil {
 		return nil, false, err
 	}
 	defer func() { _ = body.Close() }()
-	return Parse(io.LimitReader(body, maxPlaylistBytes))
+	entries, truncated, err := Parse(io.LimitReader(body, maxPlaylistBytes))
+	if err != nil {
+		return nil, false, playlistReadError(err)
+	}
+	return entries, truncated, nil
 }
 
 // FetchLogos caches the logos of one source's channels not cached yet.
@@ -283,7 +460,15 @@ func (r *Refresher) log() *slog.Logger {
 func redact(err error) string {
 	var ue *url.Error
 	if errors.As(err, &ue) {
-		return ue.Err.Error()
+		inner := ue.Err
+		for inner != nil && errors.As(inner, &ue) {
+			inner = ue.Err
+		}
+		if inner == nil {
+			return "the request failed"
+		}
+		// The reason may quote another link (a redirect's): only its host.
+		return scrubLinks(inner.Error())
 	}
 	return "the request failed"
 }

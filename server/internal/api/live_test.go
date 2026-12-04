@@ -61,6 +61,29 @@ func withLive(t *testing.T, f *fixture) int64 {
 // a playlist is ready about 3 s after the first viewer asks.
 func withLiveStream(t *testing.T, f *fixture, channel int64) {
 	t.Helper()
+	srv, ff := testStreamServer(t)
+	if _, err := f.db.Exec(`UPDATE channels SET stream_url = ? WHERE id = ?`, srv.URL+"/live.ts", channel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(`UPDATE live_sources SET url = '/config/walk.m3u'`); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.Live.Streams = testStreams(t, ff)
+}
+
+// testStreams pulls with 1 s segments into a temporary folder.
+func testStreams(t *testing.T, ff string) *live.Streams {
+	t.Helper()
+	streams := &live.Streams{FFmpeg: ff, Root: t.TempDir(), SegmentSeconds: 1, Ready: 30 * time.Second}
+	t.Cleanup(streams.Close)
+	return streams
+}
+
+// testStreamServer is a channel's stream on loopback: every request gets
+// ffmpeg drawing a test pattern in real time. It returns ffmpeg's path too,
+// and skips the test where ffmpeg is missing (never in CI).
+func testStreamServer(t *testing.T) (*httptest.Server, string) {
+	t.Helper()
 	ff, err := osexec.LookPath("ffmpeg")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -97,15 +120,7 @@ func withLiveStream(t *testing.T, f *fixture, channel int64) {
 		_ = cmd.Wait()
 	}))
 	t.Cleanup(srv.Close)
-	if _, err := f.db.Exec(`UPDATE channels SET stream_url = ? WHERE id = ?`, srv.URL+"/live.ts", channel); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.db.Exec(`UPDATE live_sources SET url = '/config/walk.m3u'`); err != nil {
-		t.Fatal(err)
-	}
-	streams := &live.Streams{FFmpeg: ff, Root: t.TempDir(), SegmentSeconds: 1, Ready: 30 * time.Second}
-	t.Cleanup(streams.Close)
-	f.srv.Live.Streams = streams
+	return srv, ff
 }
 
 // startLiveWatch asks to watch a channel and waits for its playlist, and
@@ -255,7 +270,9 @@ func TestLiveChannelsFollowTheGrant(t *testing.T) {
 	}
 	all := string(r.body)
 	r = f.do("GET", "/api/v1/admin/live/sources", f.adminTok, nil)
-	if !strings.Contains(string(r.body), `"name":"Walk"`) || strings.Contains(string(r.body), "s3cret") || strings.Contains(string(r.body), "playlists.example") {
+	// The playlist shows as its host only: no path, no query, no token.
+	if !strings.Contains(string(r.body), `"name":"Walk"`) || !strings.Contains(string(r.body), `"playlist":"https://playlists.example/…"`) ||
+		strings.Contains(string(r.body), "s3cret") || strings.Contains(string(r.body), "walk.m3u") {
 		t.Errorf("admin sources: %s", r.body)
 	}
 	all += string(r.body)

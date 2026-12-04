@@ -265,7 +265,7 @@ function userRow(u, libraries, labels, redraw) {
   const conv4k = h("label", { class: "check" }, h("input", { type: "checkbox", checked: p.allow_4k_transcode }), "Including 4K");
   const subDl = h("label", { class: "check", title: "Spends the server's daily OpenSubtitles quota" },
     h("input", { type: "checkbox", checked: p.allow_subtitle_download }), "May download subtitles");
-  const liveTv = h("label", { class: "check", title: "Channels from the playlists under live_tv in vcrx.yaml" },
+  const liveTv = h("label", { class: "check", title: "Channels from the IPTV providers in Settings, IPTV" },
     h("input", { type: "checkbox", checked: p.allow_live_tv }), "May watch IPTV");
   const deny = labelChecks(labels, p.deny_labels);
   const allow = labelChecks(labels, p.allow_labels);

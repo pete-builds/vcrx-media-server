@@ -456,8 +456,9 @@ func serve() error {
 	// does nothing until switched on in Settings.
 	srv.Newsletter = &newsletter.Service{DB: a.db, Hooks: hooks, Log: log.With("component", "newsletter")}
 	go srv.Newsletter.Run(ctx)
-	// IPTV: the admin's M3U playlists, read now and every refresh_hours.
-	// Logos come only from public addresses (a playlist names them).
+	// IPTV: the admin's M3U playlists, from vcrx.yaml and from Settings > IPTV,
+	// read now and every refresh_hours. Logos come only from public addresses
+	// (a playlist names them).
 	liveStore := &live.Store{DB: a.db}
 	var sources []live.SourceSpec
 	for _, src := range cfg.LiveTV.Sources {
@@ -465,7 +466,10 @@ func serve() error {
 	}
 	refresher := &live.Refresher{Store: liveStore, Sources: sources, Interval: cfg.LiveRefreshInterval(), GuideInterval: cfg.LiveGuideInterval(),
 		LogoDir: cfg.LogoCacheDir(),
-		Log:     log.With("component", "live"), Logos: live.PublicOnlyClient(10 * time.Second)}
+		Log:     log.With("component", "live"), Logos: live.PublicOnlyClient(10 * time.Second),
+		// A provider added in Settings may name a file only in the config
+		// folder (where a script can write one) or under a media root.
+		FileRoots: append([]string{cfg.ConfigDir}, cfg.MediaRoots...)}
 	if err := refresher.Start(ctx); err != nil {
 		return err
 	}

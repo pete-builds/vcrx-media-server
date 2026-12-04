@@ -144,9 +144,10 @@ func (s *Streams) Watch(ctx context.Context, w WatchRequest) (string, error) {
 	go func() {
 		err := cmd.Wait()
 		if jctx.Err() == nil && err != nil {
-			// stderr can quote the stream URL; it stays in the server's own log.
+			// stderr can quote the stream URL, which a provider's carries its
+			// account in: the log keeps each link's host only.
 			j.err = fmt.Errorf("ffmpeg after %s: %w", time.Since(started).Round(time.Second), err)
-			s.log().Warn("live stream ended", "channel", w.Channel, "err", err, "ffmpeg", strings.TrimSpace(j.stderr.String()))
+			s.log().Warn("live stream ended", "channel", w.Channel, "err", err, "ffmpeg", scrubLinks(strings.TrimSpace(j.stderr.String())))
 		}
 		close(j.done)
 	}()
