@@ -106,17 +106,41 @@ func (s *Store) EnsureSource(ctx context.Context, name, url, guide string) (int6
 
 // ensureConfig is EnsureSource with the connection limit. A provider added in
 // Settings under the same name becomes vcrx.yaml's (tookOver), keeping its
-// id and so its channels: the file wins, as it does for libraries.
+// id and so its channels: the file wins, as it does for libraries. A guide
+// that changed (another one, or none) takes its old programmes with it. A
+// new source gets an id no source ever had (newSourceID).
 func (s *Store) ensureConfig(ctx context.Context, src SourceSpec) (id int64, tookOver bool, err error) {
-	var prior string
-	err = s.DB.QueryRowContext(ctx, `SELECT origin FROM live_sources WHERE name = ?`, src.Name).Scan(&prior)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
 		return 0, false, err
 	}
-	err = s.DB.QueryRowContext(ctx, `INSERT INTO live_sources (name, url, guide_url, origin, max_streams) VALUES (?, ?, ?, 'config', ?)
-		ON CONFLICT (name) DO UPDATE SET url = excluded.url, guide_url = excluded.guide_url, origin = 'config',
-			max_streams = excluded.max_streams RETURNING id`, src.Name, src.Location, null(src.Guide), max(src.MaxStreams, 0)).Scan(&id)
-	return id, prior == OriginAdmin, err
+	defer func() { _ = tx.Rollback() }()
+	var prior string
+	var guide sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT id, origin, guide_url FROM live_sources WHERE name = ?`, src.Name).Scan(&id, &prior, &guide)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if id, err = newSourceID(ctx, tx); err != nil {
+			return 0, false, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO live_sources (id, name, url, guide_url, origin, max_streams) VALUES (?, ?, ?, ?, 'config', ?)`,
+			id, src.Name, src.Location, null(src.Guide), max(src.MaxStreams, 0)); err != nil {
+			return 0, false, err
+		}
+	case err != nil:
+		return 0, false, err
+	default:
+		if _, err := tx.ExecContext(ctx, `UPDATE live_sources SET url = ?, guide_url = ?, origin = 'config', max_streams = ? WHERE id = ?`,
+			src.Location, null(src.Guide), max(src.MaxStreams, 0), id); err != nil {
+			return 0, false, err
+		}
+		if guide.String != src.Guide {
+			if err := clearGuide(ctx, tx, id); err != nil {
+				return 0, false, err
+			}
+		}
+	}
+	return id, prior == OriginAdmin, tx.Commit()
 }
 
 // SourceURL is a source's playlist location, for the refresher only.
@@ -211,7 +235,11 @@ func (s *Store) Sync(ctx context.Context, sourceID int64, entries []Entry) error
 }
 
 // Failed records why a refresh did not happen. The channels stay as they were.
+// ctx may be what ran out (a save's two minutes), so the reason is written
+// on a context of its own: ctx's values, no deadline but a few seconds.
 func (s *Store) Failed(ctx context.Context, sourceID int64, msg string) error {
+	ctx, cancel := recordContext(ctx)
+	defer cancel()
 	_, err := s.DB.ExecContext(ctx, `UPDATE live_sources SET last_error = ? WHERE id = ?`, clip(msg), sourceID)
 	return err
 }
@@ -374,4 +402,10 @@ func deref(s *string) string {
 		return ""
 	}
 	return *s
+}
+
+// recordContext is for writing down why a read failed, even when the read
+// failed because its own context ended.
+func recordContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 }

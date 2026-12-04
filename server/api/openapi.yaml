@@ -3057,7 +3057,9 @@ paths:
         Add an IPTV provider: a playlist (M3U) link or file, an optional guide (XMLTV), and a connection limit. It is
         read before the answer (up to two minutes), so its channels and guide are listed without a restart; a playlist
         that cannot be read is added all the same, with the reason in last_error. A file must be an absolute path to a
-        regular file under the config folder or a media root, symlinks resolved. 400 when a field is not valid, 409
+        regular file under the config folder or a media root, symlinks resolved. A link may be on the home network,
+        the same as one in vcrx.yaml. A link whose host has characters a host cannot have, or an @ after its host, is
+        refused. Ids are never reused. 400 when a field is not valid, 409
         name_taken when a provider here or in vcrx.yaml has the name. The name of a vcrx.yaml source the file no
         longer lists (retired) takes that source over, its channels' numbers and switches kept.
       requestBody:
@@ -3076,7 +3078,8 @@ paths:
         Change a provider added in Settings and read it again before the answer. Its id stays, so its channels keep
         their numbers and switches. An empty playlist or guide (or the redacted form this API shows) keeps the stored
         one; remove_guide drops the guide and its programmes. A new max_streams applies to the next stream started.
-        409 from_config for a vcrx.yaml source, name_taken for a name in use.
+        409 from_config for a vcrx.yaml source, name_taken for a name in use. 503 provider_busy when a read of the
+        provider already running did not finish within the save's two minutes.
       parameters:
         - { name: source_id, in: path, required: true, schema: { type: integer } }
       requestBody:
@@ -3096,6 +3099,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
     delete:
       operationId: adminRemoveLiveSource
       summary: >-

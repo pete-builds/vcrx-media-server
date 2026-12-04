@@ -200,6 +200,9 @@ func (s *Server) liveProviderError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, http.StatusConflict, "from_config", "This provider is listed in vcrx.yaml; change or remove it there.")
 	case errors.Is(err, live.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "No such IPTV provider.")
+	case errors.Is(err, context.DeadlineExceeded):
+		// The save waits for a read of the provider already running.
+		writeError(w, http.StatusServiceUnavailable, "provider_busy", "The provider was being read and did not finish in time. Try again in a minute.")
 	default:
 		s.internal(w, r, err)
 	}

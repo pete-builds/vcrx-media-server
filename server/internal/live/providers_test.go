@@ -3,8 +3,10 @@ package live
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -156,7 +158,10 @@ func TestRedact(t *testing.T) {
 		"https://provider.example#" + secret:                                 "https://provider.example/…",
 		"/config/iptv/provider.m3u":                                          "/config/iptv/provider.m3u",
 		"http://provider.example:" + secret + "/x":                           "(hidden link)",
-		"relative/" + secret + ".m3u":                                        "(hidden)",
+		// An account the parser takes for part of the host: never shown.
+		"http://user:9876/54" + secret + "@provider.example/get.php": "(hidden link)",
+		"http://provider.example;password=" + secret + "/x":          "(hidden link)",
+		"relative/" + secret + ".m3u":                                "(hidden)",
 	} {
 		got := Redact(in)
 		if got != want {
@@ -338,6 +343,14 @@ func TestConfigSourcesAreReadOnlyAndTheirNamesTaken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	other, err := g.r.Add(ctx, Provider{Name: "Other", Playlist: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := "Mine"
+	if err := g.r.Edit(ctx, other, ProviderEdit{Name: &mine}); !errors.Is(err, ErrNameTaken) {
+		t.Errorf("renaming to another provider's name: %v, want ErrNameTaken", err)
+	}
 	if _, err := g.r.Add(ctx, Provider{Name: "Mine", Playlist: file}); !errors.Is(err, ErrNameTaken) {
 		t.Errorf("adding a name twice: %v, want ErrNameTaken", err)
 	}
@@ -412,11 +425,14 @@ func TestNamesMoveBetweenTheFileAndSettings(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	p := newFakeProvider(t)
-	spec := SourceSpec{Name: "Harbor", Location: p.playlistURL()}
+	spec := SourceSpec{Name: "Harbor", Location: p.playlistURL(), Guide: p.guideURL()}
 	g := newRig(t, spec)
 	old := g.r.ids["Harbor"]
 	if err := g.r.Refresh(ctx, old); err != nil {
 		t.Fatal(err)
+	}
+	if err := g.r.RefreshGuide(ctx, old); err != nil || g.programs(t) != 1 {
+		t.Fatalf("vcrx.yaml's guide: %v, %d programmes", err, g.programs(t))
 	}
 	all, _ := g.s.AllChannels(ctx)
 	n9 := "9"
@@ -430,6 +446,10 @@ func TestNamesMoveBetweenTheFileAndSettings(t *testing.T) {
 	}
 	if id != old {
 		t.Errorf("the provider got id %d, want the retired source's %d", id, old)
+	}
+	// It took the name with no guide: vcrx.yaml's programmes went with it.
+	if n, src := g.programs(t), g.source(t, id); n != 0 || src.HasGuide || src.GuideRefreshedAt != nil || src.ProgramCount != 0 {
+		t.Errorf("after taking over a retired source with a guide: %d programmes, %+v", n, src)
 	}
 	got, _ := g.s.Channels(ctx, true)
 	if names(got) != "Harbor Weather,Harbor News" || got[1].Number == nil || *got[1].Number != "9" {
@@ -474,13 +494,16 @@ func TestProviderFilesStayUnderTheRoots(t *testing.T) {
 		outside: "under the config folder",
 		link:    "under the config folder",
 		g.config + "/../" + filepath.Base(g.config) + "/../outside.m3u": "under the config folder",
-		"iptv/list.m3u":                        "starting with /",
-		filepath.Join(g.config, "missing.m3u"): "There is no playlist file",
-		filepath.Join(g.config, "iptv"):        "not a file",
-		"ftp://provider.example/list.m3u":      "http:// or https://",
-		"file://" + outside:                    "http:// or https://",
-		"http://":                              "not a valid",
-		"":                                     "Give the playlist",
+		"iptv/list.m3u":                                              "starting with /",
+		filepath.Join(g.config, "missing.m3u"):                       "There is no playlist file",
+		filepath.Join(g.config, "iptv"):                              "not a file",
+		"ftp://provider.example/list.m3u":                            "http:// or https://",
+		"http://user:9876/54" + secret + "@provider.example/get.php": "characters a host cannot have",
+		"http://provider.example;password=" + secret + "/x":          "characters a host cannot have",
+		"http://pro%76ider.example/x":                                "not a valid",
+		"file://" + outside:                                          "http:// or https://",
+		"http://":                                                    "not a valid",
+		"":                                                           "Give the playlist",
 	}
 	for loc, want := range refused {
 		_, err := g.r.Add(ctx, Provider{Name: "X", Playlist: loc})
@@ -673,4 +696,359 @@ func TestProvidersChangeWhileTheScheduleRuns(t *testing.T) {
 	if orphans != 0 {
 		t.Errorf("%d channels outlived their provider", orphans)
 	}
+}
+
+// Two saves that finish together: the later read of the table is the one
+// kept, so neither leaves a stale limit nor an added provider off the
+// schedule. The first part forces the order that lost an update before
+// reloads were serialized; the second is the reviewer's stress run.
+func TestConcurrentSavesKeepTheScheduleCurrent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	g := newRig(t)
+	file := filepath.Join(g.config, "a.m3u")
+	if err := os.WriteFile(file, []byte("#EXTM3U\n#EXTINF:-1,A\nhttps://s.example/a.m3u8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := g.r.Add(ctx, Provider{Name: "A", Playlist: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := g.r.Add(ctx, Provider{Name: "B", Playlist: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A's reload reads the table, then waits (at most half a second) for B's
+	// whole save before it publishes what it read.
+	queried, bDone := make(chan struct{}), make(chan struct{})
+	// Only the first reload waits (not a sync.Once, whose Do would hold B's
+	// reload too); B's goes straight on.
+	var first atomic.Bool
+	g.r.afterReloadQuery = func() {
+		if !first.CompareAndSwap(false, true) {
+			return
+		}
+		close(queried)
+		select {
+		case <-bDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	five, seven := 5, 7
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if err := g.r.Edit(ctx, a, ProviderEdit{MaxStreams: &five}); err != nil {
+			t.Error(err)
+		}
+	}()
+	<-queried
+	go func() {
+		defer wg.Done()
+		defer close(bDone)
+		if err := g.r.Edit(ctx, b, ProviderEdit{MaxStreams: &seven}); err != nil {
+			t.Error(err)
+		}
+	}()
+	wg.Wait()
+	g.r.afterReloadQuery = nil
+	if g.r.SourceMax(a) != 5 || g.r.SourceMax(b) != 7 {
+		t.Fatalf("after two saves at once the limits in memory are A=%d B=%d, want 5 and 7", g.r.SourceMax(a), g.r.SourceMax(b))
+	}
+
+	stale := 0
+	for i := 1; i <= 300; i++ {
+		limit := i%60 + 1
+		var wg sync.WaitGroup
+		for _, id := range []int64{a, b} {
+			wg.Add(1)
+			go func(id int64) {
+				defer wg.Done()
+				l := limit
+				if err := g.r.Edit(ctx, id, ProviderEdit{MaxStreams: &l}); err != nil {
+					t.Error(err)
+				}
+			}(id)
+		}
+		wg.Wait()
+		if g.r.SourceMax(a) != limit || g.r.SourceMax(b) != limit {
+			stale++
+		}
+	}
+	missing := 0
+	for i := 0; i < 200; i++ {
+		x, err := g.r.Add(ctx, Provider{Name: fmt.Sprint("X", i), Playlist: file})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var y int64
+		wg.Add(2)
+		go func() { defer wg.Done(); _, _ = g.r.Remove(ctx, x) }()
+		go func() {
+			defer wg.Done()
+			var err error
+			if y, err = g.r.Add(ctx, Provider{Name: fmt.Sprint("Y", i), Playlist: file}); err != nil {
+				t.Error(err)
+			}
+		}()
+		wg.Wait()
+		if !g.r.scheduled(y) {
+			missing++
+		}
+	}
+	if stale > 0 || missing > 0 {
+		t.Errorf("stale in-memory state: %d of 300 stale limits, %d of 200 added providers off the schedule", stale, missing)
+	}
+}
+
+// An edit that drops the guide while a read of that guide is under way
+// waits for the read, then clears what it wrote: no programme survives.
+func TestAnEditWaitsForAGuideReadInFlight(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	g := newRig(t)
+	var block atomic.Bool
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now().UTC()
+		_, _ = fmt.Fprintf(w, `<tv><channel id="a"><display-name>A</display-name></channel>
+<programme channel="a" start="%s +0000" stop="%s +0000"><title>Bulletin</title></programme>`,
+			now.Add(-time.Hour).Format("20060102150405"), now.Add(time.Hour).Format("20060102150405"))
+		if block.Load() {
+			w.(http.Flusher).Flush()
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+		_, _ = io.WriteString(w, "</tv>")
+	}))
+	t.Cleanup(srv.Close)
+	list := filepath.Join(g.config, "a.m3u")
+	if err := os.WriteFile(list, []byte("#EXTM3U\n#EXTINF:-1 tvg-id=\"a\",A\nhttps://s.example/a.m3u8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := g.r.Add(ctx, Provider{Name: "A", Playlist: list, Guide: srv.URL + "/guide.xml"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.programs(t) != 1 {
+		t.Fatalf("%d programmes after Add, want 1", g.programs(t))
+	}
+
+	block.Store(true)
+	reading := make(chan error, 1)
+	go func() { reading <- g.r.RefreshGuide(ctx, id) }()
+	<-started
+	editing := make(chan error, 1)
+	go func() { editing <- g.r.Edit(ctx, id, ProviderEdit{RemoveGuide: true}) }()
+	// Give the edit time to write, if it does not wait for the read.
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		var guide *string
+		if err := g.s.DB.QueryRow(`SELECT guide_url FROM live_sources WHERE id = ?`, id).Scan(&guide); err == nil && guide == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(release)
+	if err := <-reading; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-editing; err != nil {
+		t.Fatal(err)
+	}
+	if n, src := g.programs(t), g.source(t, id); n != 0 || src.HasGuide || src.ProgramCount != 0 {
+		t.Errorf("after the guide was removed during a read: %d programmes, %+v", n, src)
+	}
+}
+
+// A removed provider's id is never given to another, so a page still open
+// on it cannot edit or remove its successor; nor does vcrx.yaml reuse it.
+func TestARemovedProvidersIDIsNeverReused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	g := newRig(t)
+	file := filepath.Join(g.config, "a.m3u")
+	if err := os.WriteFile(file, []byte("#EXTM3U\n#EXTINF:-1,A\nhttps://s.example/a.m3u8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := g.r.Add(ctx, Provider{Name: "First", Playlist: file})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.r.Remove(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	second, err := g.r.Add(ctx, Provider{Name: "Second", Playlist: file, MaxStreams: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second <= first {
+		t.Fatalf("the next provider got id %d, at or below the removed one's %d", second, first)
+	}
+	one := 1
+	if err := g.r.Edit(ctx, first, ProviderEdit{MaxStreams: &one}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("editing the removed id: %v, want ErrNotFound", err)
+	}
+	if _, err := g.r.Remove(ctx, first); !errors.Is(err, ErrNotFound) {
+		t.Errorf("removing the removed id: %v, want ErrNotFound", err)
+	}
+	if src := g.source(t, second); src.Name != "Second" || src.MaxStreams != 2 || src.ChannelCount != 1 {
+		t.Errorf("the new provider was touched: %+v", src)
+	}
+	if _, err := g.r.Remove(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	g.restart(t, SourceSpec{Name: "From YAML", Location: file})
+	if y := g.r.ids["From YAML"]; y <= second {
+		t.Errorf("a new vcrx.yaml source got id %d, at or below a removed provider's %d", y, second)
+	}
+}
+
+// A read that runs out of time while saving still records why, so the save
+// does not look like a provider with no channels and nothing wrong.
+func TestATimedOutReadIsRecorded(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done() // a provider that never answers
+	}))
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	id, err := g.r.Add(ctx, Provider{Name: "Stalled", Playlist: srv.URL + "/get.php?password=" + secret, Guide: srv.URL + "/xmltv.php?password=" + secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := g.source(t, id)
+	if src.LastError == nil || src.GuideError == nil {
+		t.Fatalf("a save whose reads timed out recorded no reason: last_error %v, guide_error %v", src.LastError, src.GuideError)
+	}
+	if strings.Contains(*src.LastError+*src.GuideError, secret) {
+		t.Errorf("the reasons quote the link: %q %q", *src.LastError, *src.GuideError)
+	}
+}
+
+// Two reads of one source never run at once (the schedule and a save).
+func TestOneReadPerSourceAtATime(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	g := newRig(t)
+	var now, most atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := now.Add(1)
+		for {
+			m := most.Load()
+			if n <= m || most.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+		now.Add(-1)
+		_, _ = io.WriteString(w, "#EXTM3U\n#EXTINF:-1,A\nhttps://s.example/a.m3u8\n")
+	}))
+	t.Cleanup(srv.Close)
+	id, err := g.r.Add(ctx, Provider{Name: "A", Playlist: srv.URL + "/a.m3u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	most.Store(0)
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := g.r.Refresh(ctx, id); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if most.Load() != 1 {
+		t.Errorf("%d reads of one playlist ran at once, want 1", most.Load())
+	}
+}
+
+// A pull that fails is logged with ffmpeg's own words, and the stream link it
+// quotes keeps only its host: a provider's stream links carry its account.
+func TestAFailedPullLogsNoAccount(t *testing.T) {
+	t.Parallel()
+	// A stand-in ffmpeg that fails the way the real one does, naming its input.
+	ff := filepath.Join(t.TempDir(), "ffmpeg")
+	script := "#!/bin/sh\nwhile [ \"$#\" -gt 0 ] && [ \"$1\" != \"-i\" ]; do shift; done\n" +
+		"echo \"$2: Server returned 403 Forbidden (access denied)\" >&2\nexit 1\n"
+	if err := os.WriteFile(ff, []byte(script), 0o755); err != nil { //nolint:gosec // a test script that must run
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	lw := &lockedWriter{w: &logs}
+	s := &Streams{FFmpeg: ff, Root: t.TempDir(), Log: slog.New(slog.NewTextHandler(lw, nil)), Ready: 5 * time.Second}
+	t.Cleanup(s.Close)
+	link := "http://127.0.0.1:9/live/user/" + secret + "/1.ts"
+	if _, err := s.Watch(context.Background(), WatchRequest{Channel: 1, Source: 1, URL: link, Playlist: "/config/a.m3u", Viewer: "v"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		lw.mu.Lock()
+		out := logs.String()
+		lw.mu.Unlock()
+		if strings.Contains(out, "live stream ended") {
+			if strings.Contains(out, secret) {
+				t.Errorf("the log quotes the stream's account: %s", out)
+			}
+			if !strings.Contains(out, "http://127.0.0.1:9/…") || !strings.Contains(out, "403 Forbidden") {
+				t.Errorf("the log lost ffmpeg's reason or the host: %s", out)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no log line for the failed pull: %s", out)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A restart with vcrx.yaml unchanged leaves its sources exactly as they were,
+// guide programmes included; a guide taken out of the file takes them.
+func TestARestartKeepsAnUnchangedGuide(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := newFakeProvider(t)
+	spec := SourceSpec{Name: "Harbor", Location: p.playlistURL(), Guide: p.guideURL(), MaxStreams: 1}
+	g := newRig(t, spec)
+	id := g.r.ids["Harbor"]
+	if err := g.r.ReadNow(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	before := g.source(t, id)
+	if g.programs(t) != 1 {
+		t.Fatalf("%d programmes, want 1", g.programs(t))
+	}
+	g.restart(t, spec)
+	if after := g.source(t, id); g.programs(t) != 1 || asJSON(t, after) != asJSON(t, before) {
+		t.Errorf("a restart with the same vcrx.yaml changed the source: %d programmes, %s, was %s", g.programs(t), asJSON(t, after), asJSON(t, before))
+	}
+	spec.Guide = ""
+	g.restart(t, spec)
+	if n, src := g.programs(t), g.source(t, id); n != 0 || src.HasGuide || src.ProgramCount != 0 {
+		t.Errorf("after vcrx.yaml dropped the guide: %d programmes, %+v", n, src)
+	}
+}
+
+func asJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

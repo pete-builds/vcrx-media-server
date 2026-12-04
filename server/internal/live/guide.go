@@ -125,7 +125,9 @@ func (s *Store) syncGuide(ctx context.Context, sourceID int64, rows []guideRow, 
 }
 
 func (s *Store) guideFailed(ctx context.Context, sourceID int64, msg string) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE live_sources SET guide_error = ? WHERE id = ?`, clip(msg), sourceID)
+	ctx, cancel := recordContext(ctx)
+	defer cancel()
+	_, err := s.DB.ExecContext(ctx, `UPDATE live_sources SET guide_error = ? WHERE id = ? AND guide_url IS NOT NULL`, clip(msg), sourceID)
 	return err
 }
 
@@ -136,7 +138,16 @@ var errTooManyPrograms = errors.New("too many programmes")
 // table. A failure is recorded on the source and leaves the guide as it was.
 func (r *Refresher) RefreshGuide(ctx context.Context, sourceID int64) error {
 	release, err := r.hold(ctx, sourceID)
+	if err == nil && ctx.Err() != nil {
+		release()
+		err = ctx.Err()
+	}
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// A save that ran out of time on the playlist: say so, rather
+			// than leave the guide looking read.
+			_ = r.Store.guideFailed(ctx, sourceID, "the guide was not read: time ran out first; it is read again on schedule")
+		}
 		return err
 	}
 	defer release()

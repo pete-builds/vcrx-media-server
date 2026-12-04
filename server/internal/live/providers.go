@@ -86,7 +86,7 @@ func Redact(loc string) string {
 		return "(hidden)"
 	}
 	u, err := url.Parse(loc)
-	if err != nil || u.Host == "" {
+	if err != nil || !plainLink(u) {
 		return "(hidden link)"
 	}
 	out := u.Scheme + "://" + u.Host
@@ -94,6 +94,23 @@ func Redact(loc string) string {
 		out += "/…"
 	}
 	return out
+}
+
+// plainLink reports whether a parsed link's host is only a host: letters,
+// digits, dots, dashes, and the colon and brackets of a port or an IPv6
+// address, with no "@" after it. Anything else is an account written so the
+// parser took part of it for the host (http://user:9876/54@host splits at
+// the "/" in the password; http://host;password=x keeps it in the host), so
+// showing "the host" would show the password.
+func plainLink(u *url.URL) bool {
+	if u.Host == "" || strings.Contains(u.Path, "@") || strings.Contains(u.RawPath, "@") {
+		return false
+	}
+	return strings.IndexFunc(u.Host, func(c rune) bool { return !hostRune(c) }) < 0
+}
+
+func hostRune(c rune) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune(".-:[]", c)
 }
 
 // linkPattern finds links in text a server did not write (ffmpeg's errors).
@@ -104,7 +121,7 @@ var linkPattern = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s'"<>]+`)
 func scrubLinks(s string) string {
 	return linkPattern.ReplaceAllStringFunc(s, func(link string) string {
 		u, err := url.Parse(link)
-		if err != nil || u.Host == "" {
+		if err != nil || !plainLink(u) {
 			return "(link hidden)"
 		}
 		return strings.ToLower(u.Scheme) + "://" + u.Host + "/…"
@@ -192,6 +209,10 @@ func (r *Refresher) checkLocation(loc, what string) (string, error) {
 		u, err := url.Parse(loc)
 		if err != nil || u.Host == "" || strings.ContainsAny(loc, " \t\r\n") {
 			return "", invalid("The %s link is not a valid http or https link.", what)
+		}
+		if !plainLink(u) {
+			return "", invalid("The %s link's host has characters a host cannot have, or an @ after it. "+
+				"A user name or password with / @ ; or : in it must be written with %%2F %%40 %%3B or %%3A.", what)
 		}
 		return loc, nil
 	}
@@ -300,14 +321,7 @@ func (r *Refresher) Add(ctx context.Context, p Provider) (int64, error) {
 	if r.inConfig(name) {
 		return 0, ErrNameTaken
 	}
-	var id int64
-	err = r.Store.DB.QueryRowContext(ctx, `INSERT INTO live_sources (name, url, guide_url, origin, max_streams) VALUES (?, ?, ?, 'admin', ?)
-		ON CONFLICT (name) DO UPDATE SET url = excluded.url, guide_url = excluded.guide_url, origin = 'admin',
-			max_streams = excluded.max_streams, last_error = NULL, guide_error = NULL
-		WHERE live_sources.origin = 'config' RETURNING id`, name, playlist, null(guide), p.MaxStreams).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNameTaken
-	}
+	id, err := r.Store.addProvider(ctx, name, playlist, guide, p.MaxStreams)
 	if err != nil {
 		return 0, err
 	}
@@ -315,6 +329,67 @@ func (r *Refresher) Add(ctx context.Context, p Provider) (int64, error) {
 		return id, err
 	}
 	return id, r.ReadNow(ctx, id)
+}
+
+// addProvider stores a new provider, or makes a retired vcrx.yaml source of
+// that name one. A new row gets an id no source ever had (newSourceID). A
+// retired source taken over keeps its id and channels but not its guide: its
+// programmes and guide state go, as on any change of guide.
+func (s *Store) addProvider(ctx context.Context, name, playlist, guide string, limit int) (int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var id int64
+	var origin string
+	err = tx.QueryRowContext(ctx, `SELECT id, origin FROM live_sources WHERE name = ?`, name).Scan(&id, &origin)
+	switch {
+	case err == nil && origin != OriginConfig:
+		return 0, ErrNameTaken
+	case err == nil:
+		if _, err := tx.ExecContext(ctx, `UPDATE live_sources SET url = ?, guide_url = ?, origin = 'admin', max_streams = ?, last_error = NULL,
+				guide_error = NULL, guide_refreshed_at = NULL, program_count = 0 WHERE id = ?`, playlist, null(guide), limit, id); err != nil {
+			return 0, err
+		}
+		if err := clearGuide(ctx, tx, id); err != nil {
+			return 0, err
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		if id, err = newSourceID(ctx, tx); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO live_sources (id, name, url, guide_url, origin, max_streams) VALUES (?, ?, ?, ?, 'admin', ?)`,
+			id, name, playlist, null(guide), limit); err != nil {
+			return 0, err
+		}
+	default:
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// newSourceID is the id for a new source: above every id a source has ever
+// had, kept in live_source_ids, so a removed provider's id is never given to
+// another. A Settings page left open on the removed one would otherwise edit
+// or remove its successor.
+func newSourceID(ctx context.Context, tx *sql.Tx) (int64, error) {
+	var id int64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(COALESCE((SELECT high FROM live_source_ids WHERE id = 1), 0),
+			COALESCE((SELECT MAX(id) FROM live_sources), 0)) + 1`).Scan(&id); err != nil {
+		return 0, err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO live_source_ids (id, high) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET high = excluded.high`, id)
+	return id, err
+}
+
+// clearGuide drops a source's programmes and its guide's last read.
+func clearGuide(ctx context.Context, tx *sql.Tx, id int64) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM programs WHERE channel_id IN (SELECT id FROM channels WHERE source_id = ?)`, id); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE live_sources SET guide_refreshed_at = NULL, guide_error = NULL, program_count = 0 WHERE id = ?`, id)
+	return err
 }
 
 // Edit changes a provider added in Settings, keeping its id so its channels
@@ -376,7 +451,24 @@ func (r *Refresher) Edit(ctx context.Context, id int64, e ProviderEdit) error {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	newGuide := guide != before
+	if err := r.saveEdit(ctx, id, name, playlist, guide, limit, guide != before); err != nil {
+		return err
+	}
+	if err := r.reload(ctx); err != nil {
+		return err
+	}
+	return r.ReadNow(ctx, id)
+}
+
+// saveEdit writes an edit while holding the source, so a read of it already
+// running finishes first and cannot write the old guide's programmes back
+// after they are cleared. The hold is let go before the read that follows.
+func (r *Refresher) saveEdit(ctx context.Context, id int64, name, playlist string, guide sql.NullString, limit int, newGuide bool) error {
+	release, err := r.hold(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer release()
 	tx, err := r.Store.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -393,20 +485,11 @@ func (r *Refresher) Edit(ctx context.Context, id int64, e ProviderEdit) error {
 	if newGuide {
 		// Another guide, or none: the old one's programmes go now, rather
 		// than stay under the channels if the new one cannot be read.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM programs WHERE channel_id IN (SELECT id FROM channels WHERE source_id = ?)`, id); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE live_sources SET guide_refreshed_at = NULL, guide_error = NULL, program_count = 0 WHERE id = ?`, id); err != nil {
+		if err := clearGuide(ctx, tx, id); err != nil {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if err := r.reload(ctx); err != nil {
-		return err
-	}
-	return r.ReadNow(ctx, id)
+	return tx.Commit()
 }
 
 // Remove deletes a provider added in Settings, and its channels and their
@@ -425,6 +508,21 @@ func (r *Refresher) Remove(ctx context.Context, id int64) ([]int64, error) {
 	if origin != OriginAdmin {
 		return nil, ErrFromConfig
 	}
+	channels, err := r.deleteProvider(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return channels, r.reload(ctx)
+}
+
+// deleteProvider deletes a provider, its channels and their programmes while
+// holding it, so a read of it already running finishes first.
+func (r *Refresher) deleteProvider(ctx context.Context, id int64) ([]int64, error) {
+	release, err := r.hold(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	tx, err := r.Store.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -439,16 +537,19 @@ func (r *Refresher) Remove(ctx context.Context, id int64) ([]int64, error) {
 	for _, q := range []string{
 		`DELETE FROM programs WHERE channel_id IN (SELECT id FROM channels WHERE source_id = ?)`,
 		`DELETE FROM channels WHERE source_id = ?`,
-		`DELETE FROM live_sources WHERE id = ? AND origin = 'admin'`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, id); err != nil {
 			return nil, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	res, err := tx.ExecContext(ctx, `DELETE FROM live_sources WHERE id = ? AND origin = 'admin'`, id)
+	if err != nil {
 		return nil, err
 	}
-	return channels, r.reload(ctx)
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound // removed meanwhile
+	}
+	return channels, tx.Commit()
 }
 
 // channelsOf lists a source's channel ids inside tx.

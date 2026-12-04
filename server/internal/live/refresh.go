@@ -64,8 +64,15 @@ type Refresher struct {
 	active []activeSource
 	maxs   map[int64]int
 
+	// reloadMu makes each reload's query and swap one step, so two saves
+	// that finish together cannot publish an older read of the table last.
+	reloadMu sync.Mutex
+	// afterReloadQuery, when a test sets it, runs between a reload's query
+	// and its swap.
+	afterReloadQuery func()
+
 	// busy holds one slot per source, so two reads of one playlist (the
-	// schedule and an admin's save) never interleave.
+	// schedule and an admin's save), or a read and a save, never interleave.
 	busyMu sync.Mutex
 	busy   map[int64]chan struct{}
 }
@@ -130,14 +137,31 @@ func (r *Refresher) Register(ctx context.Context) error {
 // the database: vcrx.yaml's sources as Register matched them, and every
 // provider added in Settings.
 func (r *Refresher) reload(ctx context.Context) error {
-	rows, err := r.Store.DB.QueryContext(ctx, `SELECT id, name, origin, max_streams, guide_url IS NOT NULL FROM live_sources ORDER BY name`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
 	r.mu.RLock()
 	ids := r.ids
 	r.mu.RUnlock()
+	active, maxs, err := r.readSchedule(ctx, ids)
+	if err != nil {
+		return err
+	}
+	if r.afterReloadQuery != nil {
+		r.afterReloadQuery()
+	}
+	r.mu.Lock()
+	r.active, r.maxs = active, maxs
+	r.mu.Unlock()
+	return nil
+}
+
+// readSchedule reads the sources the schedule reads and their limits.
+func (r *Refresher) readSchedule(ctx context.Context, ids map[string]int64) ([]activeSource, map[int64]int, error) {
+	rows, err := r.Store.DB.QueryContext(ctx, `SELECT id, name, origin, max_streams, guide_url IS NOT NULL FROM live_sources ORDER BY name`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = rows.Close() }()
 	var active []activeSource
 	maxs := map[int64]int{}
 	for rows.Next() {
@@ -145,20 +169,14 @@ func (r *Refresher) reload(ctx context.Context) error {
 		var origin string
 		var limit int
 		if err := rows.Scan(&src.ID, &src.Name, &origin, &limit, &src.HasGuide); err != nil {
-			return err
+			return nil, nil, err
 		}
 		if origin == OriginAdmin || ids[src.Name] == src.ID {
 			active = append(active, src)
 			maxs[src.ID] = limit
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	r.mu.Lock()
-	r.active, r.maxs = active, maxs
-	r.mu.Unlock()
-	return nil
+	return active, maxs, rows.Err()
 }
 
 // snapshot is the sources to read now; a save while a pass runs shows in the next.
@@ -192,6 +210,13 @@ func (r *Refresher) hold(ctx context.Context, id int64) (func(), error) {
 		r.busy[id] = slot
 	}
 	r.busyMu.Unlock()
+	// A free slot is taken even by a context that has ended, so the caller
+	// reaches its own read and records why that failed.
+	select {
+	case slot <- struct{}{}:
+		return func() { <-slot }, nil
+	default:
+	}
 	select {
 	case slot <- struct{}{}:
 		return func() { <-slot }, nil
@@ -290,6 +315,9 @@ func (r *Refresher) ReadNow(ctx context.Context, id int64) error {
 func (r *Refresher) Refresh(ctx context.Context, sourceID int64) error {
 	release, err := r.hold(ctx, sourceID)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			_ = r.Store.Failed(ctx, sourceID, "the playlist was still being read when this read gave up; it is read again on schedule")
+		}
 		return err
 	}
 	defer release()

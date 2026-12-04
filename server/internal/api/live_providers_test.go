@@ -229,3 +229,53 @@ func TestLiveProviderLimitAndRemoveStopStreams(t *testing.T) {
 		t.Errorf("%d pulls still running after the remove", n)
 	}
 }
+
+// A rename onto another provider's name is a 409, not a 500; and a page left
+// open on a removed provider cannot reach the one added after it, which
+// never gets its id.
+func TestLiveProviderNamesAndStaleIDs(t *testing.T) {
+	t.Parallel()
+	g := newProviderRig(t)
+	add := func(name string, limit int) live.Source {
+		t.Helper()
+		r := g.do("POST", "/api/v1/admin/live/sources", g.adminTok, map[string]any{"name": name, "playlist": g.link("/get.php"), "max_streams": limit})
+		var src live.Source
+		r.json(t, &src)
+		if r.code != http.StatusCreated {
+			t.Fatalf("add %s: %d %s", name, r.code, r.body)
+		}
+		return src
+	}
+	first, second := add("First", 1), add("Second", 1)
+	if r := g.do("PUT", fmt.Sprintf("/api/v1/admin/live/sources/%d", second.ID), g.adminTok, map[string]any{"name": "First"}); r.code != http.StatusConflict ||
+		!strings.Contains(string(r.body), "name_taken") {
+		t.Errorf("renaming onto another provider's name: %d %s, want 409 name_taken", r.code, r.body)
+	}
+
+	if r := g.do("DELETE", fmt.Sprintf("/api/v1/admin/live/sources/%d", second.ID), g.adminTok, nil); r.code != http.StatusNoContent {
+		t.Fatalf("remove: %d %s", r.code, r.body)
+	}
+	third := add("Third", 3)
+	if third.ID == second.ID || third.ID == first.ID {
+		t.Fatalf("the new provider got a used id %d", third.ID)
+	}
+	stale := fmt.Sprintf("/api/v1/admin/live/sources/%d", second.ID)
+	if r := g.do("PUT", stale, g.adminTok, map[string]any{"max_streams": 9}); r.code != http.StatusNotFound {
+		t.Errorf("editing the removed provider's id: %d %s, want 404", r.code, r.body)
+	}
+	if r := g.do("DELETE", stale, g.adminTok, nil); r.code != http.StatusNotFound {
+		t.Errorf("removing the removed provider's id: %d %s, want 404", r.code, r.body)
+	}
+	r := g.do("GET", "/api/v1/admin/live/sources", g.adminTok, nil)
+	var list struct{ Sources []live.Source }
+	r.json(t, &list)
+	found := false
+	for _, src := range list.Sources {
+		if src.ID == third.ID {
+			found = src.Name == "Third" && src.MaxStreams == 3
+		}
+	}
+	if !found {
+		t.Errorf("the new provider was touched: %s", r.body)
+	}
+}
