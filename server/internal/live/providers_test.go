@@ -161,7 +161,11 @@ func TestRedact(t *testing.T) {
 		// An account the parser takes for part of the host: never shown.
 		"http://user:9876/54" + secret + "@provider.example/get.php": "(hidden link)",
 		"http://provider.example;password=" + secret + "/x":          "(hidden link)",
-		"relative/" + secret + ".m3u":                                "(hidden)",
+		// A password with an unescaped ? or #: the parser ends the host early.
+		"http://user:98?76" + secret + "@iptv.example/get.php":            "(hidden link)",
+		"http://user:98#76" + secret + "@iptv.example/get.php":            "(hidden link)",
+		"http://alice:1234?" + secret + "@iptv.example:8080/playlist.m3u": "(hidden link)",
+		"relative/" + secret + ".m3u":                                     "(hidden)",
 	} {
 		got := Redact(in)
 		if got != want {
@@ -176,10 +180,15 @@ func TestRedact(t *testing.T) {
 func TestScrubLinks(t *testing.T) {
 	t.Parallel()
 	in := "[http @ 0x1] HTTP error 403 Forbidden\nhttp://provider.example:8080/live/u/" + secret + "/1.ts: Server returned 403 Forbidden (access denied)\n" +
-		"[hls @ 0x2] Opening 'https://cdn.example/a/b.m3u8?token=" + secret + "' for reading"
+		"[hls @ 0x2] Opening 'https://cdn.example/a/b.m3u8?token=" + secret + "' for reading" +
+		"\n[http @ 0x3] Opening 'http://user:98?76" + secret + "@iptv.example/get.php' for reading"
 	got := scrubLinks(in)
 	if strings.Contains(got, secret) {
 		t.Fatalf("scrubLinks kept the password: %s", got)
+	}
+	// The user name and the start of a password the parser took for the host.
+	if strings.Contains(got, "user:98") || !strings.Contains(got, "(link hidden)") {
+		t.Errorf("scrubLinks showed part of an account as a host: %s", got)
 	}
 	for _, want := range []string{"http://provider.example:8080/…", "https://cdn.example/…", "Server returned 403 Forbidden"} {
 		if !strings.Contains(got, want) {
@@ -494,16 +503,19 @@ func TestProviderFilesStayUnderTheRoots(t *testing.T) {
 		outside: "under the config folder",
 		link:    "under the config folder",
 		g.config + "/../" + filepath.Base(g.config) + "/../outside.m3u": "under the config folder",
-		"iptv/list.m3u":                                              "starting with /",
-		filepath.Join(g.config, "missing.m3u"):                       "There is no playlist file",
-		filepath.Join(g.config, "iptv"):                              "not a file",
-		"ftp://provider.example/list.m3u":                            "http:// or https://",
-		"http://user:9876/54" + secret + "@provider.example/get.php": "characters a host cannot have",
-		"http://provider.example;password=" + secret + "/x":          "characters a host cannot have",
-		"http://pro%76ider.example/x":                                "not a valid",
-		"file://" + outside:                                          "http:// or https://",
-		"http://":                                                    "not a valid",
-		"":                                                           "Give the playlist",
+		"iptv/list.m3u":                                                   "starting with /",
+		filepath.Join(g.config, "missing.m3u"):                            "There is no playlist file",
+		filepath.Join(g.config, "iptv"):                                   "not a file",
+		"ftp://provider.example/list.m3u":                                 "http:// or https://",
+		"http://user:9876/54" + secret + "@provider.example/get.php":      "characters a host cannot have",
+		"http://provider.example;password=" + secret + "/x":               "characters a host cannot have",
+		"http://user:98?76" + secret + "@iptv.example/get.php":            "characters a host cannot have",
+		"http://user:98#76" + secret + "@iptv.example/get.php":            "characters a host cannot have",
+		"http://alice:1234?" + secret + "@iptv.example:8080/playlist.m3u": "characters a host cannot have",
+		"http://pro%76ider.example/x":                                     "not a valid",
+		"file://" + outside:                                               "http:// or https://",
+		"http://":                                                         "not a valid",
+		"":                                                                "Give the playlist",
 	}
 	for loc, want := range refused {
 		_, err := g.r.Add(ctx, Provider{Name: "X", Playlist: loc})
@@ -1051,4 +1063,35 @@ func asJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// A save that commits and then waits its turn to reload past the request's
+// deadline still publishes: the limit in memory is the saved one, and the
+// edit does not report a failure it did not have.
+func TestASaveIsPublishedAfterTheRequestDeadline(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	file := filepath.Join(g.config, "a.m3u")
+	if err := os.WriteFile(file, []byte("#EXTM3U\n#EXTINF:-1,A\nhttps://s.example/a.m3u8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := g.r.Add(context.Background(), Provider{Name: "A", Playlist: file, MaxStreams: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.r.reloadMu.Lock() // another save's reload, slow
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	nine := 9
+	done := make(chan error, 1)
+	go func() { done <- g.r.Edit(ctx, id, ProviderEdit{MaxStreams: &nine}) }()
+	<-ctx.Done()
+	time.Sleep(100 * time.Millisecond)
+	g.r.reloadMu.Unlock()
+	if err := <-done; err != nil {
+		t.Errorf("the edit was saved but reported %v", err)
+	}
+	if g.r.SourceMax(id) != 9 || g.source(t, id).MaxStreams != 9 {
+		t.Errorf("after the edit: limit %d in memory, %d saved, want 9 and 9", g.r.SourceMax(id), g.source(t, id).MaxStreams)
+	}
 }

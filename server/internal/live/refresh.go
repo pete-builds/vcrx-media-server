@@ -155,6 +155,16 @@ func (r *Refresher) reload(ctx context.Context) error {
 	return nil
 }
 
+// publish is reload after a save has committed. The save is done whatever
+// happens to the request, so the schedule and limits catch up on a context of
+// their own (a few seconds), not the request's, which may run out while
+// reload waits its turn.
+func (r *Refresher) publish(ctx context.Context) error {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return r.reload(c)
+}
+
 // readSchedule reads the sources the schedule reads and their limits.
 func (r *Refresher) readSchedule(ctx context.Context, ids map[string]int64) ([]activeSource, map[int64]int, error) {
 	rows, err := r.Store.DB.QueryContext(ctx, `SELECT id, name, origin, max_streams, guide_url IS NOT NULL FROM live_sources ORDER BY name`)

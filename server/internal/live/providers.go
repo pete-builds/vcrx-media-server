@@ -86,7 +86,7 @@ func Redact(loc string) string {
 		return "(hidden)"
 	}
 	u, err := url.Parse(loc)
-	if err != nil || !plainLink(u) {
+	if err != nil || !plainLink(loc, u) {
 		return "(hidden link)"
 	}
 	out := u.Scheme + "://" + u.Host
@@ -102,8 +102,14 @@ func Redact(loc string) string {
 // parser took part of it for the host (http://user:9876/54@host splits at
 // the "/" in the password; http://host;password=x keeps it in the host), so
 // showing "the host" would show the password.
-func plainLink(u *url.URL) bool {
+func plainLink(raw string, u *url.URL) bool {
 	if u.Host == "" || strings.Contains(u.Path, "@") || strings.Contains(u.RawPath, "@") {
+		return false
+	}
+	// No user part, yet an "@" somewhere: an account whose password has a ?
+	// or # in it (http://user:98?76@host) ends the host early, so the "host"
+	// would be part of the account.
+	if u.User == nil && strings.Contains(raw, "@") {
 		return false
 	}
 	return strings.IndexFunc(u.Host, func(c rune) bool { return !hostRune(c) }) < 0
@@ -121,7 +127,7 @@ var linkPattern = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s'"<>]+`)
 func scrubLinks(s string) string {
 	return linkPattern.ReplaceAllStringFunc(s, func(link string) string {
 		u, err := url.Parse(link)
-		if err != nil || !plainLink(u) {
+		if err != nil || !plainLink(link, u) {
 			return "(link hidden)"
 		}
 		return strings.ToLower(u.Scheme) + "://" + u.Host + "/…"
@@ -210,7 +216,7 @@ func (r *Refresher) checkLocation(loc, what string) (string, error) {
 		if err != nil || u.Host == "" || strings.ContainsAny(loc, " \t\r\n") {
 			return "", invalid("The %s link is not a valid http or https link.", what)
 		}
-		if !plainLink(u) {
+		if !plainLink(loc, u) {
 			return "", invalid("The %s link's host has characters a host cannot have, or an @ after it. "+
 				"A user name or password with / @ ; or : in it must be written with %%2F %%40 %%3B or %%3A.", what)
 		}
@@ -325,7 +331,7 @@ func (r *Refresher) Add(ctx context.Context, p Provider) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := r.reload(ctx); err != nil {
+	if err := r.publish(ctx); err != nil {
 		return id, err
 	}
 	return id, r.ReadNow(ctx, id)
@@ -454,7 +460,7 @@ func (r *Refresher) Edit(ctx context.Context, id int64, e ProviderEdit) error {
 	if err := r.saveEdit(ctx, id, name, playlist, guide, limit, guide != before); err != nil {
 		return err
 	}
-	if err := r.reload(ctx); err != nil {
+	if err := r.publish(ctx); err != nil {
 		return err
 	}
 	return r.ReadNow(ctx, id)
@@ -512,7 +518,7 @@ func (r *Refresher) Remove(ctx context.Context, id int64) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	return channels, r.reload(ctx)
+	return channels, r.publish(ctx)
 }
 
 // deleteProvider deletes a provider, its channels and their programmes while
