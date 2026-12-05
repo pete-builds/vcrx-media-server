@@ -148,25 +148,22 @@ func (a advert) answer(q query, addrs []netip.Addr) (answers, extra []record, un
 	var wantPTR, wantSRV, wantTXT, wantA bool
 	unicast = true
 	for _, qq := range q.questions {
-		if qq.class != classIN && qq.class != classANY {
+		// asks alone decides whether a question is this server's; the
+		// switch only says which records it wants.
+		if !a.asks(qq) {
 			continue
 		}
 		anyType := qq.qtype == typeANY
-		hit := false
 		switch {
-		case qq.name.equal(serviceName) && (anyType || qq.qtype == typePTR):
-			wantPTR, hit = true, true
+		case qq.name.equal(serviceName):
+			wantPTR = true
 		case qq.name.equal(a.instance):
-			if anyType || qq.qtype == typeSRV {
-				wantSRV, hit = true, true
-			}
-			if anyType || qq.qtype == typeTXT {
-				wantTXT, hit = true, true
-			}
-		case qq.name.equal(a.host) && (anyType || qq.qtype == typeA):
-			wantA, hit = true, true
+			wantSRV = wantSRV || anyType || qq.qtype == typeSRV
+			wantTXT = wantTXT || anyType || qq.qtype == typeTXT
+		case qq.name.equal(a.host):
+			wantA = true
 		}
-		if hit && !qq.unicast {
+		if !qq.unicast {
 			unicast = false
 		}
 	}

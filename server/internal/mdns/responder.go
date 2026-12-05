@@ -230,6 +230,15 @@ func (r *responder) decide(b []byte, src netip.AddrPort, now time.Time) (reply, 
 		return reply{}, false
 	}
 	legacy := src.Port() != Port
+	if legacy && len(q.questions) != 1 {
+		// A legacy reply repeats the query's questions (RFC 6762 section
+		// 6.7). Repeating many, each a two byte pointer in the query but
+		// written out in full in the reply, would make a query of compressed
+		// names come back many times larger, to a source address that may be
+		// forged. Plain resolvers ask one question at a time: anything else
+		// gets no reply.
+		return reply{}, false
+	}
 	if !legacy && !qu {
 		// A multicast reply: not more than once a second per interface for
 		// the same records, whoever asked.
@@ -260,19 +269,9 @@ func (r *responder) decide(b []byte, src netip.AddrPort, now time.Time) (reply, 
 	}
 	if legacy {
 		// A plain DNS resolver asking port 5353 directly (RFC 6762 section
-		// 6.7): its id and the question back, short TTLs, no cache-flush
-		// bits. Only the first question answered is echoed, never all of
-		// them: a query of compressed names, each a two byte pointer, would
-		// otherwise come back many times larger, written out in full, to a
-		// source address that may be forged.
-		var echo []question
-		for _, qq := range q.questions {
-			if r.ad.asks(qq) {
-				echo = []question{qq}
-				break
-			}
-		}
-		return reply{b: message{id: q.id, questions: echo, answers: answers, extra: extra}.encode(true), to: src}, true
+		// 6.7): its id and its one question back, short TTLs, no
+		// cache-flush bits.
+		return reply{b: message{id: q.id, questions: q.questions, answers: answers, extra: extra}.encode(true), to: src}, true
 	}
 	return reply{b: message{answers: answers, extra: extra}.encode(false), to: src}, true
 }

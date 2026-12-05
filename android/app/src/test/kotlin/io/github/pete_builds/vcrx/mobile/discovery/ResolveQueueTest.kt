@@ -96,6 +96,66 @@ class ResolveQueueTest {
     }
 
     @Test
+    fun aRefusedResolveIsTriedAgainAfterAPause() {
+        val q = queue()
+        q.offer("a")
+        q.offer("b")
+        val a = q.next(now = 0)!!
+        assertTrue(q.timedOut(a.token))
+        // The platform is still busy with a: b is refused, not dropped.
+        val b = q.next(now = 10_000)!!
+        assertEquals(ResolveQueue.BUSY_PAUSE_MS, q.busy(b.token, now = 10_000))
+        assertFalse(q.resolving)
+        assertNull("started again before the pause ended", q.next(now = 10_500))
+        q.offer("c")
+        val again = q.next(now = 11_000)!!
+        assertEquals("b, at the front again", "b", again.item)
+        assertTrue(q.finish(again.token))
+        assertEquals("c", q.next(now = 11_000)!!.item)
+    }
+
+    @Test
+    fun refusalsAreBounded() {
+        val q = queue()
+        q.offer("a")
+        var now = 0L
+        val pauses = mutableListOf<Long>()
+        while (true) {
+            val t = q.next(now) ?: break
+            val pause = q.busy(t.token, now) ?: break
+            pauses += pause
+            now += pause
+        }
+        assertEquals(listOf(1_000L, 2_000L, 4_000L, 4_000L, 4_000L), pauses)
+        assertEquals("dropped after the last try", 0, q.waiting)
+        assertFalse(q.resolving)
+    }
+
+    @Test
+    fun aRefusedServiceLostMeanwhileIsDropped() {
+        val q = queue()
+        q.offer("a")
+        val t = q.next(now = 0)!!
+        q.lost("a")
+        assertNull(q.busy(t.token, now = 0))
+        assertEquals(0, q.waiting)
+        assertNull(q.next(now = 5_000))
+    }
+
+    @Test
+    fun aStaleRefusalDoesNothing() {
+        val q = queue()
+        q.offer("a")
+        q.offer("b")
+        val a = q.next()!!
+        assertTrue(q.timedOut(a.token))
+        val b = q.next()!!
+        assertNull(q.busy(a.token, now = 0))
+        assertTrue("b's resolve still runs", q.resolving)
+        assertTrue(q.finish(b.token))
+    }
+
+    @Test
     fun nothingAfterStop() {
         val q = queue()
         q.offer("a")

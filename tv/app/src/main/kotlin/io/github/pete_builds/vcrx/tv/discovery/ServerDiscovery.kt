@@ -8,6 +8,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.ext.SdkExtensions
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -103,10 +104,14 @@ class ServerDiscovery(context: Context, private val onChange: (List<FoundServer>
     private fun resolveNext() {
         val nsd = nsd ?: return
         if (stopped) return
-        val ticket = queue.next() ?: return
+        val ticket = queue.next(SystemClock.uptimeMillis()) ?: return
         val resolver = object : NsdManager.ResolveListener {
             override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
-                main.post { finished(ticket.token, null) }
+                main.post {
+                    // Busy with an earlier resolve that timed out and could not be
+                    // cancelled: try this service again shortly, not drop it.
+                    if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE) refused(ticket.token) else finished(ticket.token, null)
+                }
             }
 
             override fun onServiceResolved(info: NsdServiceInfo) {
@@ -130,14 +135,28 @@ class ServerDiscovery(context: Context, private val onChange: (List<FoundServer>
             .onFailure { finished(ticket.token, null) }
     }
 
-    /** One resolve ended, with [info] when it succeeded. Runs on the main thread. */
-    private fun finished(token: Int, info: NsdServiceInfo?) {
+    private fun cancelTimeout(token: Int) {
         timeout?.let { (t, r) ->
             if (t == token) {
                 main.removeCallbacks(r)
                 timeout = null
             }
         }
+    }
+
+    /** NsdManager refused the resolve [token] started, still busy with another. Runs on the main thread. */
+    private fun refused(token: Int) {
+        cancelTimeout(token)
+        val pause = queue.busy(token, SystemClock.uptimeMillis())
+        when {
+            pause != null -> main.postDelayed({ resolveNext() }, pause)
+            !queue.resolving -> resolveNext()
+        }
+    }
+
+    /** One resolve ended, with [info] when it succeeded. Runs on the main thread. */
+    private fun finished(token: Int, info: NsdServiceInfo?) {
+        cancelTimeout(token)
         if (!queue.finish(token)) {
             // Lost meanwhile, timed out (the queue has moved on) or stopped.
             if (!queue.resolving) resolveNext()

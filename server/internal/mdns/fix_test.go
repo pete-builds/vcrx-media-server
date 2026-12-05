@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -12,10 +13,10 @@ import (
 	"github.com/pete-builds/vcrx-media-server/server/internal/lan"
 )
 
-// amplifier is a legacy query built to swell: a 252 byte junk name, one
-// question this server answers, and 62 more questions whose names are two
-// byte pointers to the junk name. Echoing every question in full would send
-// back about 16 KB for 663 bytes.
+// amplifier is a query built to swell: a 252 byte junk name, one question
+// this server answers, and 62 more questions whose names are two byte
+// pointers to the junk name. A legacy reply echoing every question in full
+// would send back about 16 KB for 663 bytes.
 func amplifier() []byte {
 	b := header(64)
 	junk := name{strings.Repeat("a", 62), strings.Repeat("b", 62), strings.Repeat("c", 62), strings.Repeat("d", 62)}
@@ -31,31 +32,64 @@ func amplifier() []byte {
 	return b
 }
 
-// A legacy reply is never a lever: whatever the query, it is no larger than
-// the query plus the fixed records, and it echoes one question.
+// A legacy reply is never a lever. A legacy query of more than one question
+// gets no reply at all (the reply would have to repeat every one, written
+// out in full); a single question is answered and repeated exactly. The same
+// questions asked by multicast are still answered, with no question echoed.
 func TestLegacyReplyNotAnAmplifier(t *testing.T) {
 	t.Parallel()
 	r := testResponder(t)
+	now := time.Unix(1000, 0)
 	query := amplifier()
 	if _, err := parseQuery(query); err != nil {
 		t.Fatalf("the amplifier query does not parse: %v", err)
 	}
-	rp, ok := r.decide(query, ap("192.0.2.50:40000"), time.Unix(1000, 0))
+	if rp, ok := r.decide(query, ap("192.0.2.50:40000"), now); ok {
+		t.Fatalf("a %d byte legacy query of 64 questions got a %d byte reply", len(query), len(rp.b))
+	}
+	two := buildQuery(8, q(serviceName, typePTR), q(r.ad.host, typeA))
+	if rp, ok := r.decide(two, ap("192.0.2.50:40000"), now); ok {
+		t.Fatalf("a legacy query of two questions answered: %d bytes", len(rp.b))
+	}
+	// The same 64 questions by multicast: answered, nothing echoed.
+	rp, ok := r.decide(query, ap("192.0.2.52:5353"), now)
 	if !ok {
-		t.Fatal("the answerable question got no reply")
+		t.Fatal("multicast: the answerable question got no reply")
 	}
-	_, qs, answers, _ := parseResponse(t, rp.b)
-	if len(qs) != 1 || !qs[0].name.equal(serviceName) || answers[0].rtype != typePTR {
-		t.Fatalf("echoed %d questions %+v, answers %v", len(qs), qs, answers)
+	if _, qs, answers, _ := parseResponse(t, rp.b); len(qs) != 0 || answers[0].rtype != typePTR || len(rp.b) > len(query) {
+		t.Fatalf("multicast: %d questions echoed, answers %v, %d bytes", len(qs), answers, len(rp.b))
 	}
-	if len(rp.b) > len(query) {
-		t.Fatalf("a %d byte query got a %d byte reply", len(query), len(rp.b))
+	// One question, legacy: answered, with exactly that question repeated.
+	for _, one := range []question{q(r.ad.host, typeA), q(serviceName, typePTR), q(r.ad.instance, typeANY)} {
+		b := buildQuery(7, one)
+		rp, ok := r.decide(b, ap("192.0.2.51:40000"), now)
+		if !ok {
+			t.Fatalf("legacy %v: no reply", one.name)
+		}
+		id, qs, _, _ := parseResponse(t, rp.b)
+		if id != 7 || len(qs) != 1 || !qs[0].name.equal(one.name) || qs[0].qtype != one.qtype || qs[0].class != one.class {
+			t.Fatalf("legacy %v: id %d echoed %+v", one.name, id, qs)
+		}
 	}
-	// The plain legacy query still gets its question back.
-	plain := buildQuery(7, q(r.ad.host, typeA))
-	rp, ok = r.decide(plain, ap("192.0.2.51:40000"), time.Unix(1000, 0))
-	if _, qs, _, _ := parseResponse(t, rp.b); !ok || len(qs) != 1 || !qs[0].name.equal(r.ad.host) {
-		t.Fatalf("plain legacy query: %v %+v", ok, qs)
+}
+
+// asks and answer agree on every question: answer finds something exactly
+// when asks says the question is this server's.
+func TestAsksAgreesWithAnswer(t *testing.T) {
+	t.Parallel()
+	ad := newAdvert("Den", testID, "1.2.3", 3750)
+	addrs := []netip.Addr{eth0.Addr}
+	names := []name{serviceName, ad.instance, ad.host, {"_http", "_tcp", "local"}, {"other", "local"}}
+	for _, n := range names {
+		for _, ty := range []uint16{typeA, typePTR, typeTXT, typeSRV, typeANY, 28} {
+			for _, cl := range []uint16{classIN, classANY, 3} {
+				qq := question{name: n, qtype: ty, class: cl}
+				_, _, _, ok := ad.answer(query{questions: []question{qq}}, addrs)
+				if got := ad.asks(qq); got != ok {
+					t.Errorf("%v type %d class %d: asks %v, answer %v", n, ty, cl, got, ok)
+				}
+			}
+		}
 	}
 }
 
