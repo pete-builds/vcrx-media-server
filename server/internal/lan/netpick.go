@@ -1,4 +1,8 @@
-package dlna
+// Package lan holds what the home-network features (DLNA, mDNS discovery)
+// share: which interfaces are the home network, which addresses may be
+// answered, UDP sockets that share a port with other programs on the host,
+// multicast membership, and rate limiting of answers.
+package lan
 
 import (
 	"errors"
@@ -10,9 +14,9 @@ import (
 	"strings"
 )
 
-// Iface is one IPv4 address on a home network interface that DLNA is offered
-// on: the HTTP listener binds to Addr, SSDP joins the multicast group there,
-// and only clients inside Prefix are answered.
+// Iface is one IPv4 address on a home network interface that a feature is
+// offered on: listeners bind to Addr, multicast groups are joined there, and
+// only clients inside Prefix are answered.
 type Iface struct {
 	Name   string
 	Index  int
@@ -21,8 +25,8 @@ type Iface struct {
 }
 
 // skipPrefixes are interface names that are never the home network: container
-// and VM bridges, VPNs and overlays. On nix1 these are Docker's docker0 and
-// br-*, Incus's incusbr0, and tailscale0.
+// and VM bridges, VPNs and overlays. On a typical host these are Docker's
+// docker0 and br-*, Incus's incusbr0, and tailscale0.
 var skipPrefixes = []string{
 	"docker", "br-", "veth", "tailscale", "incus", "lxc", "lxd", "virbr", "vnet", "vmnet", "vboxnet",
 	"cni", "flannel", "cali", "weave", "kube", "podman", "cilium", "zt", "wg", "tun", "tap", "utun",
@@ -33,9 +37,9 @@ var skipPrefixes = []string{
 // a home LAN here, whatever an interface says.
 var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
-// virtualName reports whether an interface name is a container bridge, VPN or
+// VirtualName reports whether an interface name is a container bridge, VPN or
 // other virtual interface.
-func virtualName(name string) bool {
+func VirtualName(name string) bool {
 	n := strings.ToLower(name)
 	for _, p := range skipPrefixes {
 		if strings.HasPrefix(n, p) {
@@ -45,34 +49,36 @@ func virtualName(name string) bool {
 	return false
 }
 
-// homeAddr reports whether an address may be offered DLNA: a private IPv4
-// address (10/8, 172.16/12, 192.168/16), never loopback or Tailscale's range.
-func homeAddr(a netip.Addr) bool {
+// HomeAddr reports whether an address may be offered on the home network: a
+// private IPv4 address (10/8, 172.16/12, 192.168/16), never loopback or
+// Tailscale's range.
+func HomeAddr(a netip.Addr) bool {
 	a = a.Unmap()
 	return a.Is4() && a.IsPrivate() && !a.IsLoopback() && !cgnat.Contains(a)
 }
 
-// osIface is what pickIfaces needs from one interface, so the choice can be
-// tested without the machine's real interfaces.
-type osIface struct {
+// OSIface is what Pick needs from one interface, so the choice can be tested
+// without the machine's real interfaces.
+type OSIface struct {
 	Name  string
 	Index int
 	Flags net.Flags
 	Addrs []netip.Prefix
 }
 
-func systemIfaces() ([]osIface, error) {
+// SystemIfaces lists this machine's interfaces and their addresses.
+func SystemIfaces() ([]OSIface, error) {
 	list, err := net.Interfaces()
 	if err != nil {
 		return nil, err
 	}
-	out := make([]osIface, 0, len(list))
+	out := make([]OSIface, 0, len(list))
 	for _, ifi := range list {
 		addrs, err := ifi.Addrs()
 		if err != nil {
 			continue
 		}
-		o := osIface{Name: ifi.Name, Index: ifi.Index, Flags: ifi.Flags}
+		o := OSIface{Name: ifi.Name, Index: ifi.Index, Flags: ifi.Flags}
 		for _, a := range addrs {
 			ipn, ok := a.(*net.IPNet)
 			if !ok {
@@ -90,15 +96,16 @@ func systemIfaces() ([]osIface, error) {
 	return out, nil
 }
 
-// errNoIface is returned when no interface qualifies.
-var errNoIface = errors.New("no home network interface found: DLNA needs an interface that is up, takes multicast and has a private IPv4 address (set dlna.interfaces in vcrx.yaml to name one)")
+// ErrNoIface is returned, wrapped, when no interface qualifies.
+var ErrNoIface = errors.New("no home network interface found")
 
-// pickIfaces chooses the interfaces DLNA is offered on. With names set (the
-// dlna.interfaces override) only those are used, and each must exist; without,
-// every interface that is up, takes multicast, is not loopback or point to
-// point, and is not a known virtual one. Either way only private IPv4
+// Pick chooses the interfaces a feature is offered on. what names the feature
+// in errors ("DLNA") and key its vcrx.yaml override ("dlna.interfaces"). With
+// names set (that override) only those are used, and each must exist;
+// without, every interface that is up, takes multicast, is not loopback or
+// point to point, and is not a known virtual one. Either way only private IPv4
 // addresses are used, never loopback or Tailscale's range.
-func pickIfaces(all []osIface, names []string) ([]Iface, error) {
+func Pick(all []OSIface, names []string, what, key string) ([]Iface, error) {
 	want := map[string]bool{}
 	for _, n := range names {
 		want[n] = true
@@ -111,14 +118,14 @@ func pickIfaces(all []osIface, names []string) ([]Iface, error) {
 				continue
 			}
 			found[o.Name] = true
-		} else if virtualName(o.Name) || o.Flags&net.FlagPointToPoint != 0 {
+		} else if VirtualName(o.Name) || o.Flags&net.FlagPointToPoint != 0 {
 			continue
 		}
 		if o.Flags&net.FlagUp == 0 || o.Flags&net.FlagMulticast == 0 || o.Flags&net.FlagLoopback != 0 {
 			continue
 		}
 		for _, p := range o.Addrs {
-			if !homeAddr(p.Addr()) {
+			if !HomeAddr(p.Addr()) {
 				continue
 			}
 			out = append(out, Iface{Name: o.Name, Index: o.Index, Addr: p.Addr().Unmap(), Prefix: p.Masked()})
@@ -126,11 +133,12 @@ func pickIfaces(all []osIface, names []string) ([]Iface, error) {
 	}
 	for _, n := range names {
 		if !found[n] {
-			return nil, fmt.Errorf("dlna.interfaces names %q, which this machine does not have", n)
+			return nil, fmt.Errorf("%s names %q, which this machine does not have", key, n)
 		}
 	}
 	if len(out) == 0 {
-		return nil, errNoIface
+		return nil, fmt.Errorf("%w: %s needs an interface that is up, takes multicast and has a private IPv4 address (set %s in vcrx.yaml to name one)",
+			ErrNoIface, what, key)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {
@@ -141,13 +149,14 @@ func pickIfaces(all []osIface, names []string) ([]Iface, error) {
 	return out, nil
 }
 
-func sameIfaces(a, b []Iface) bool { return slices.Equal(a, b) }
+// SameIfaces reports whether two picks are the same.
+func SameIfaces(a, b []Iface) bool { return slices.Equal(a, b) }
 
-// clientAllowed reports whether a client address may use DLNA: inside the
+// ClientAllowed reports whether a client address may be answered: inside the
 // subnet of one of the chosen interfaces, and never loopback or Tailscale.
 // Loopback matters on a host where a reverse proxy forwards from 127.0.0.1;
-// allowLoopback is a test seam that only this package's tests set.
-func clientAllowed(ifaces []Iface, a netip.Addr, allowLoopback bool) bool {
+// allowLoopback is a test seam that only tests set.
+func ClientAllowed(ifaces []Iface, a netip.Addr, allowLoopback bool) bool {
 	a = a.Unmap()
 	if !a.Is4() || cgnat.Contains(a) || a.IsUnspecified() || a.IsMulticast() {
 		return false
@@ -164,14 +173,14 @@ func clientAllowed(ifaces []Iface, a netip.Addr, allowLoopback bool) bool {
 			if f.Prefix.Bits() > 30 {
 				return true
 			}
-			return a != f.Prefix.Masked().Addr() && a != broadcast(f.Prefix)
+			return a != f.Prefix.Masked().Addr() && a != Broadcast(f.Prefix)
 		}
 	}
 	return false
 }
 
-// broadcast is an IPv4 prefix's last address.
-func broadcast(p netip.Prefix) netip.Addr {
+// Broadcast is an IPv4 prefix's last address.
+func Broadcast(p netip.Prefix) netip.Addr {
 	b := p.Masked().Addr().As4()
 	// Set every host bit, a byte at a time.
 	for i := range b {
@@ -182,9 +191,9 @@ func broadcast(p netip.Prefix) netip.Addr {
 	return netip.AddrFrom4(b)
 }
 
-// ifaceFor is the interface whose subnet holds a client, for the addresses
+// IfaceFor is the interface whose subnet holds a client, for the addresses
 // written into the replies it gets.
-func ifaceFor(ifaces []Iface, a netip.Addr) (Iface, bool) {
+func IfaceFor(ifaces []Iface, a netip.Addr) (Iface, bool) {
 	a = a.Unmap()
 	for _, f := range ifaces {
 		if f.Prefix.Contains(a) {

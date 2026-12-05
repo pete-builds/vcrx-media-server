@@ -142,9 +142,26 @@ meta skuid 3750 ip daddr 239.255.255.250 udp dport 1900 accept
 
 UPnP event notifications are never sent (they would be outbound TCP connections to the TV). VCRX accepts event subscriptions so clients that ask for one are content, and nothing in a media server's browsing needs them.
 
+## Finding the server on the network
+
+The TV and phone apps list VCRX servers on the home network on their first screen, so a new owner presses the server's name instead of typing its address. The server advertises itself over multicast DNS (`_vcrx._tcp`) and is on by default. **Settings > Discovery** turns it off or on again at once, with no restart, and shows the interfaces and addresses it is advertised on; turning it off tells the apps it has gone. `mdns.enabled: false` in `vcrx.yaml` (or `VCRX_MDNS=false`) makes off the default until an admin chooses in Settings, and `mdns.interfaces` (`VCRX_MDNS_INTERFACES`) names the interfaces if the automatic choice (the same as DLNA's: up, multicast, private IPv4, never Docker, Incus, libvirt or Tailscale) is wrong.
+
+What it advertises: the server's name, its random server id, its version, its main port (3750) and the path `/`. It answers only for its own names and only devices inside the home interfaces' subnets, never over Tailscale or from the internet. IPv4 only. If the server listens on one address (`VCRX_BIND`), it is advertised only on the interface that has it; on loopback it is not advertised at all, since nothing else could connect.
+
+**Ports.** UDP 5353, inbound from the LAN and the multicast group 224.0.0.251. The standard fixes the port. VCRX binds it with address and port reuse, so the host's own mDNS responder (avahi, mDNSResponder) keeps it too; if a program holds it without sharing, Settings > Discovery says so and discovery stays off. A plain DNS query sent straight to the server's port 5353 may reach the other responder instead (the kernel gives a unicast packet to one of the sockets); the apps ask by multicast, which every socket receives. The container must use host networking, as `deploy/compose.yaml` does.
+
+**Hosts that restrict outbound traffic.** Discovery opens no outbound TCP connection. Every packet it sends is UDP from its socket on port 5353: answers and announcements (at start, a second later, and a goodbye when it stops) to 224.0.0.251:5353, and a direct answer to a LAN device that asked for one. An egress firewall needs exactly those two allowed, for example with nftables and VCRX running as uid 3750 on 192.0.2.0/24:
+
+```
+meta skuid 3750 udp sport 5353 ip daddr 192.0.2.0/24 accept
+meta skuid 3750 ip daddr 224.0.0.251 udp sport 5353 udp dport 5353 accept
+```
+
+Without them the server still runs and typing its address still works; the apps just do not list it.
+
 ## Run the TV app
 
-Build the APK with one command and sideload it with ADB: [tv/README.md](../tv/README.md). On the TV, enter `http://<server-ip>:3750` and sign in.
+Build the APK with one command and sideload it with ADB: [tv/README.md](../tv/README.md). On the TV, pick your server under **Servers on this network**, or enter `http://<server-ip>:3750`, and sign in.
 
 ## Acceptance test
 

@@ -106,6 +106,18 @@ type DLNASpec struct {
 // DefaultDLNAPort is the DLNA listener's port when vcrx.yaml names none.
 const DefaultDLNAPort = 3751
 
+// MDNSSpec is the mdns section of vcrx.yaml: whether the server advertises
+// itself on the home network (mDNS, _vcrx._tcp) so the TV and phone apps
+// find it. An admin's choice in Settings, once made, holds over Enabled.
+type MDNSSpec struct {
+	// Enabled is the default until an admin chooses in Settings; unset is
+	// on, since finding the server is the point for a new owner.
+	Enabled *bool `yaml:"enabled"`
+	// Interfaces names the network interfaces it is advertised on, for
+	// example [eth0]. Empty picks the home network the same way DLNA does.
+	Interfaces []string `yaml:"interfaces"`
+}
+
 // LiveSourceSpec is one M3U playlist: m3u is an http(s) URL or an absolute
 // path to a playlist file. A URL that carries an account's credentials goes
 // in a file of its own instead (m3u_url_file), the way secrets do, so
@@ -263,6 +275,10 @@ type Config struct {
 	// DLNA is the home-network media server for TVs and players without a
 	// VCRX app. Off until an admin turns it on in Settings.
 	DLNA DLNASpec `yaml:"dlna"`
+
+	// MDNS lets the TV and phone apps find the server on the home network.
+	// On unless mdns.enabled is false or an admin turns it off in Settings.
+	MDNS MDNSSpec `yaml:"mdns"`
 
 	// CollectionsDir holds the smart collection YAML files. Empty means
 	// $VCRX_CONFIG_DIR/collections. VCRX_COLLECTIONS_DIR overrides it.
@@ -435,6 +451,15 @@ func Load() (Config, error) {
 	list("VCRX_LIVE_MUSIC_ARCHIVE_FEATURED", &c.LiveMusicArchive.Featured)
 	integer("VCRX_DLNA_PORT", &c.DLNA.Port)
 	list("VCRX_DLNA_INTERFACES", &c.DLNA.Interfaces)
+	if v, ok := os.LookupEnv("VCRX_MDNS"); ok && v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("VCRX_MDNS: %w", err))
+		} else {
+			c.MDNS.Enabled = &b
+		}
+	}
+	list("VCRX_MDNS_INTERFACES", &c.MDNS.Interfaces)
 
 	for i := range c.LiveTV.Sources {
 		src := &c.LiveTV.Sources[i]
@@ -568,6 +593,11 @@ func (c *Config) validate() error {
 			errs = append(errs, fmt.Errorf("dlna.interfaces %q must be an interface name such as eth0", n))
 		}
 	}
+	for _, n := range c.MDNS.Interfaces {
+		if strings.TrimSpace(n) == "" || strings.ContainsAny(n, "/ :") {
+			errs = append(errs, fmt.Errorf("mdns.interfaces %q must be an interface name such as eth0", n))
+		}
+	}
 	if n := len(c.LiveMusicArchive.Featured); n > lma.MaxFeatured {
 		errs = append(errs, fmt.Errorf("live_music_archive.featured names %d bands; at most %d", n, lma.MaxFeatured))
 	}
@@ -648,6 +678,10 @@ func (c Config) LogoCacheDir() string { return filepath.Join(c.CacheDir, "channe
 // YouTubeTrailers reports whether YouTube trailers are on: asked for, and a
 // TMDb key to look them up with.
 func (c Config) YouTubeTrailers() bool { return c.TrailersYouTube && c.TMDbAPIKey != "" }
+
+// MDNSEnabled is whether the server advertises itself on the home network
+// until an admin chooses in Settings: mdns.enabled, or on.
+func (c Config) MDNSEnabled() bool { return c.MDNS.Enabled == nil || *c.MDNS.Enabled }
 
 // DLNAPort is the DLNA listener's default port: dlna.port, or 3751.
 func (c Config) DLNAPort() int {

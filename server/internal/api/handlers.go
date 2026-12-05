@@ -97,7 +97,7 @@ func (s *Server) openapi(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serverInfo(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"name": s.ServerName, "product": "vcrx-media-server", "version": s.Version, "api_version": 1,
 		"auto_sign_in": s.autoSignIn(info(r).IP), "trailers_youtube": s.TrailersYouTube,
 		// On a trusted network, show "Who's watching?" instead of auto sign-in.
@@ -105,7 +105,13 @@ func (s *Server) serverInfo(w http.ResponseWriter, r *http.Request) {
 		// A new server with no account yet, asked from the local network:
 		// clients show first-run setup instead of sign-in.
 		"setup_needed": s.setupNeeded(r.Context(), info(r).IP),
-	})
+	}
+	// The stable identity the mDNS advert carries as TXT id, so an app can
+	// tell two servers with one name apart.
+	if s.ServerID != "" {
+		out["server_id"] = s.ServerID
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // autoSignIn reports whether a client at ip may sign in without a password.

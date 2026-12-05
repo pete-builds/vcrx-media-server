@@ -65,9 +65,11 @@ docker compose logs -f vcrx                # watch the first scan
 
 Then open `http://<server-ip>:3750/` in a browser on the same network. A new server opens on **Set up**: choose the admin's username and password, and you land in Settings, Libraries, signed in. Setup is offered only while the server has no account and only on its local network; once it has run, everyone gets the normal sign-in. Finish it before exposing the server to the internet. (No browser handy? `docker compose exec vcrx vcrx user add -username you -admin` does the same.) Your media is mounted read-only, so VCRX never changes it, and any other media server on the same host keeps running untouched.
 
-**On the TV:** build the APK with one command and sideload it with ADB, as [tv/README.md](tv/README.md) describes, then enter `http://<server-ip>:3750` and sign in.
+**On the TV:** build the APK with one command and sideload it with ADB, as [tv/README.md](tv/README.md) describes, then pick your server under **Servers on this network** (or enter `http://<server-ip>:3750`) and sign in.
 
-**On a phone or tablet:** build the APK with `./android/build-apk.sh` and sideload it, as [android/README.md](android/README.md) describes, then enter the same address and sign in.
+**On a phone or tablet:** build the APK with `./android/build-apk.sh` and sideload it, as [android/README.md](android/README.md) describes, then pick your server the same way (or enter its address) and sign in.
+
+The apps find the server because it advertises itself on the home network (mDNS, `_vcrx._tcp`: its name, id, version and port, nothing more). It is on by default; turn it off in Settings > Discovery or with `mdns.enabled: false`. Details in [docs/INSTALL.md](docs/INSTALL.md#finding-the-server-on-the-network).
 
 Adding users, backups, updates and the optional services (TMDb, OpenSubtitles, Radarr and Sonarr): [docs/INSTALL.md](docs/INSTALL.md).
 

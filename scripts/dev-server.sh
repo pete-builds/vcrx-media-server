@@ -404,6 +404,10 @@ podcasts:
 # usual 3751 is this dev server's main port.
 dlna:
   port: $((port + 10))
+# Discovery (mDNS) is on by default on a real server; a dev server keeps
+# quiet on the LAN until turned on in Settings, Discovery.
+mdns:
+  enabled: false
 live_music_archive:
   enabled: true
   # Development only: the invented band above, on loopback, in place of

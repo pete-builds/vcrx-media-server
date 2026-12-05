@@ -136,6 +136,15 @@ server_name: VCRX
 #  # libvirt, Tailscale and other virtual ones.
 #  interfaces: [eth0]
 
+# Discovery: the TV and phone apps list this server on the home network
+# (mDNS, _vcrx._tcp on UDP 5353) and connect with one press. It says only the
+# server's name, id, version and port. On unless set false here (or
+# VCRX_MDNS=false); an admin's choice in Settings, Discovery holds over this.
+#mdns:
+#  enabled: true
+#  # The interfaces it is advertised on. Left out, the same choice as DLNA.
+#  interfaces: [eth0]
+
 # Radarr and Sonarr webhooks find the folder by name in a library. If they see
 # the NAS at another path and folder names differ, map their prefix to VCRX's.
 #arr_path_map:

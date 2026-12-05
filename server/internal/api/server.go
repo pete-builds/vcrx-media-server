@@ -27,6 +27,7 @@ import (
 	"github.com/pete-builds/vcrx-media-server/server/internal/lma"
 	"github.com/pete-builds/vcrx-media-server/server/internal/loans"
 	"github.com/pete-builds/vcrx-media-server/server/internal/markers"
+	"github.com/pete-builds/vcrx-media-server/server/internal/mdns"
 	"github.com/pete-builds/vcrx-media-server/server/internal/newsletter"
 	"github.com/pete-builds/vcrx-media-server/server/internal/notify"
 	"github.com/pete-builds/vcrx-media-server/server/internal/playback"
@@ -99,6 +100,14 @@ type Server struct {
 
 	// DLNA is the home-network media server, set up in Settings (dlna.go).
 	DLNA *dlna.Service
+
+	// MDNS advertises the server to the apps on the home network, switched
+	// in Settings (mdns.go).
+	MDNS *mdns.Service
+
+	// ServerID is the server's stable identity (db.ServerID), in GET
+	// /api/v1/server; empty leaves it out.
+	ServerID string
 
 	AdminAllowRemote bool
 	TrustedProxies   []netip.Prefix
@@ -342,6 +351,9 @@ func (s *Server) Routes() []route {
 		// DLNA for TVs and players on the home network (internal/dlna).
 		{"GET", "/api/v1/admin/dlna", adminOnly, s.adminDLNA},
 		{"PUT", "/api/v1/admin/dlna", adminOnly, s.adminSetDLNA},
+		// Finding the server on the home network (internal/mdns).
+		{"GET", "/api/v1/admin/mdns", adminOnly, s.adminMDNS},
+		{"PUT", "/api/v1/admin/mdns", adminOnly, s.adminSetMDNS},
 		{"GET", "/api/v1/admin/items/{item_id}/subtitles", adminOnly, s.adminItemSubtitles},
 		{"DELETE", "/api/v1/admin/subtitles/{stream_id}", adminOnly, s.adminDeleteSubtitle},
 	}, append(append(append(s.musicRoutes(), s.audiobookRoutes()...), s.liveRoutes()...), append(s.podcastRoutes(), s.lmaRoutes()...)...)...)

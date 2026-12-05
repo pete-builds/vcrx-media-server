@@ -5,6 +5,7 @@ import { librariesTab, usersTab } from "./manage.js";
 import { homeLayoutTab } from "./homelayout.js";
 import { newsletterTab } from "./newsletter.js";
 import { dlnaTab } from "./dlna.js";
+import { discoveryTab } from "./discovery.js";
 import { iptvTab } from "./iptv.js";
 import { householdPanel } from "./household.js";
 import { devicesTab } from "./devices.js";
@@ -21,7 +22,7 @@ export async function settingsView({ match }) {
   }
   if (admin && tab !== "account") {
     const body = h("div", {});
-    const cleanup = await ({ libraries: librariesTab, devices: devicesTab, friends: friendsTab, newsletter: newsletterTab, dlna: dlnaTab, iptv: iptvTab, markers: markersTab }[tab] || usersTab)(body);
+    const cleanup = await ({ libraries: librariesTab, devices: devicesTab, friends: friendsTab, newsletter: newsletterTab, dlna: dlnaTab, discovery: discoveryTab, iptv: iptvTab, markers: markersTab }[tab] || usersTab)(body);
     const household = tab === "users" ? householdPanel(() => usersTab(body)) : null;
     return { el: h("div", { class: "settings wide-settings" }, h("h1", {}, "Settings"), tabs(tab, admin), body, household), title: "Settings", cleanup };
   }
@@ -64,10 +65,10 @@ export async function settingsView({ match }) {
 }
 
 // Everyone has Account and Home; admins also manage libraries, users, invited
-// devices, the newsletter, DLNA and IPTV providers.
+// devices, the newsletter, DLNA, discovery and IPTV providers.
 function tabs(active, admin) {
   const all = [["account", "Account"], ["home", "Home"]];
-  if (admin) all.push(["libraries", "Libraries"], ["users", "Users"], ["devices", "Devices"], ["friends", "Friends"], ["newsletter", "Newsletter"], ["dlna", "DLNA"], ["iptv", "IPTV"], ["markers", "Intros"]);
+  if (admin) all.push(["libraries", "Libraries"], ["users", "Users"], ["devices", "Devices"], ["friends", "Friends"], ["newsletter", "Newsletter"], ["dlna", "DLNA"], ["discovery", "Discovery"], ["iptv", "IPTV"], ["markers", "Intros"]);
   return h("nav", { class: "tabs", "aria-label": "Settings" },
     all.map(([k, label]) => h("a", { href: `#/settings/${k}`, class: k === active ? "active" : "", "aria-current": k === active ? "page" : null }, label)));
 }

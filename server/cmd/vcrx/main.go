@@ -52,6 +52,7 @@ import (
 	"github.com/pete-builds/vcrx-media-server/server/internal/lma"
 	"github.com/pete-builds/vcrx-media-server/server/internal/loans"
 	"github.com/pete-builds/vcrx-media-server/server/internal/markers"
+	"github.com/pete-builds/vcrx-media-server/server/internal/mdns"
 	"github.com/pete-builds/vcrx-media-server/server/internal/music"
 	"github.com/pete-builds/vcrx-media-server/server/internal/newsletter"
 	"github.com/pete-builds/vcrx-media-server/server/internal/notify"
@@ -427,8 +428,14 @@ func serve() error {
 	} else {
 		log.Info("intro and credits detection is off (detect_markers: false)")
 	}
+	// The server's stable identity, made once: the apps tell servers apart
+	// by it (GET /api/v1/server, and TXT id in the mDNS advert).
+	serverID, err := db.ServerID(ctx, a.db)
+	if err != nil {
+		return fmt.Errorf("server id: %w", err)
+	}
 	srv := &api.Server{
-		DB: a.db, Log: log.With("component", "http"), Version: version, ServerName: cfg.ServerName,
+		DB: a.db, Log: log.With("component", "http"), Version: version, ServerName: cfg.ServerName, ServerID: serverID,
 		Auth: authStore, Limiter: auth.NewLimiter(10, 15*time.Minute), Catalog: cat, Playback: pb,
 		Artwork: art, Admin: adm, Scans: scanAdapter{scans},
 		Activity: &activity.Service{DB: a.db}, Webhooks: hooks, Remux: rmx, HLS: hls, WebDir: os.Getenv("VCRX_WEB_DIR"),
@@ -518,6 +525,16 @@ func serve() error {
 	}
 	// On the way out, TVs are told the server has gone (ssdp:byebye).
 	defer srv.DLNA.Stop()
+	// mDNS: on by default (mdns.enabled), so a new TV or phone on the home
+	// network lists this server and connects with one press; an admin turns
+	// it off in Settings. It answers only for this server's own names.
+	srv.MDNS = mdns.New(mdns.Options{DB: a.db, Log: log.With("component", "mdns"), ServerName: cfg.ServerName, ServerID: serverID,
+		Version: version, Port: cfg.Port, Bind: cfg.Bind, Default: cfg.MDNSEnabled(), Interfaces: cfg.MDNS.Interfaces})
+	if err := srv.MDNS.Start(ctx); err != nil {
+		log.Error("mDNS settings", "err", err)
+	}
+	// On the way out, the apps' caches are told the server has gone.
+	defer srv.MDNS.Stop()
 	// A finished scan may have changed what DLNA lists; clients are told
 	// through SystemUpdateID on their next Browse.
 	finished := scanner.OnFinished
