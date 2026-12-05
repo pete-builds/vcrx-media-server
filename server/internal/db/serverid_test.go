@@ -34,6 +34,14 @@ func TestServerIDIsStable(t *testing.T) {
 	if err != nil || !validServerID(c) || c == a {
 		t.Fatalf("after a broken row: %q, %v", c, err)
 	}
+	// Right length, wrong digits: replaced too, not refused.
+	if _, err := conn.Exec(`UPDATE settings SET value = 'ABCDEF0123456789ABCDEF0123456789' WHERE key = 'server_id'`); err != nil {
+		t.Fatal(err)
+	}
+	d, err := ServerID(ctx, conn)
+	if err != nil || !validServerID(d) || d == c {
+		t.Fatalf("after a 32 character row that is not lowercase hex: %q, %v", d, err)
+	}
 	for _, bad := range []string{"", "ABCDEF0123456789abcdef0123456789", "abcdef0123456789abcdef012345678", "g" + c[1:]} {
 		if validServerID(bad) {
 			t.Errorf("validServerID(%q) = true", bad)

@@ -31,10 +31,13 @@ func ServerID(ctx context.Context, conn *sql.DB) (string, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", err
 	}
-	// A row that is there but unusable (hand-edited) is replaced; otherwise
-	// another process may have won the insert, so read back whichever stuck.
+	// A row that is there but unusable (hand-edited: any value that is not
+	// 32 lowercase hex digits, the same test as validServerID) is replaced;
+	// otherwise another process may have won the insert, so read back
+	// whichever stuck.
 	if _, err := conn.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at WHERE length(settings.value) != 32`,
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+		WHERE length(settings.value) != 32 OR settings.value GLOB '*[^0-9a-f]*'`,
 		serverIDKey, hex.EncodeToString(b[:]), time.Now().UnixMilli()); err != nil {
 		return "", err
 	}

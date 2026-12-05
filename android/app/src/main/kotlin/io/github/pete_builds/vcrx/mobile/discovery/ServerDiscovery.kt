@@ -26,16 +26,18 @@ import androidx.compose.ui.platform.LocalContext
  * goes wrong (no Wi-Fi, no permission, NSD refusing) leaves the list as it
  * is, empty at first: typing an address always works. Services are resolved
  * one at a time, since NsdManager before Android 14 refuses a second resolve
- * while one is running. Copied, unchanged but for the package, in the TV
+ * while one is running ([ResolveQueue] keeps that order: a service lost while
+ * it resolves is not listed, and a resolve that never calls back is given up
+ * after [RESOLVE_TIMEOUT_MS]). Copied, unchanged but for the package, in the TV
  * app (tv/.../discovery) and the phone app (android/.../discovery).
  */
 class ServerDiscovery(context: Context, private val onChange: (List<FoundServer>) -> Unit) {
     private val app = context.applicationContext
     private val nsd: NsdManager? = app.getSystemService(NsdManager::class.java)
     private val main = Handler(Looper.getMainLooper())
-    private val pending = ArrayDeque<NsdServiceInfo>()
-    private var resolving = false
+    private val queue = ResolveQueue<NsdServiceInfo>(MAX_PENDING) { it.serviceName }
     private var stopped = false
+    private var timeout: Pair<Int, Runnable>? = null // the running resolve's token and its give-up
     private var servers = emptyList<FoundServer>()
     private var listener: NsdManager.DiscoveryListener? = null
     private var lock: WifiManager.MulticastLock? = null
@@ -63,8 +65,7 @@ class ServerDiscovery(context: Context, private val onChange: (List<FoundServer>
 
             override fun onServiceFound(info: NsdServiceInfo) {
                 main.post {
-                    if (stopped || pending.size >= MAX_PENDING) return@post
-                    pending.addLast(info)
+                    if (stopped || !queue.offer(info)) return@post
                     resolveNext()
                 }
             }
@@ -72,6 +73,7 @@ class ServerDiscovery(context: Context, private val onChange: (List<FoundServer>
             override fun onServiceLost(info: NsdServiceInfo) {
                 main.post {
                     if (stopped) return@post
+                    queue.lost(info.serviceName)
                     publish(FoundServers.lost(servers, info.serviceName))
                 }
             }
@@ -84,7 +86,9 @@ class ServerDiscovery(context: Context, private val onChange: (List<FoundServer>
     /** Stops discovery; nothing is reported after this. Safe to call twice. */
     fun stop() {
         stopped = true
-        pending.clear()
+        queue.stop()
+        timeout?.let { main.removeCallbacks(it.second) }
+        timeout = null
         listener?.let { l -> runCatching { nsd?.stopServiceDiscovery(l) } }
         listener = null
         release()
@@ -98,30 +102,52 @@ class ServerDiscovery(context: Context, private val onChange: (List<FoundServer>
     @Suppress("DEPRECATION") // resolveService is the one way that works from API 26 to 37
     private fun resolveNext() {
         val nsd = nsd ?: return
-        if (resolving || stopped) return
-        val next = pending.removeFirstOrNull() ?: return
-        resolving = true
-        val done = {
-            resolving = false
-            resolveNext()
-        }
-        runCatching {
-            nsd.resolveService(next, object : NsdManager.ResolveListener {
-                override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
-                    main.post(done)
-                }
+        if (stopped) return
+        val ticket = queue.next() ?: return
+        val resolver = object : NsdManager.ResolveListener {
+            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                main.post { finished(ticket.token, null) }
+            }
 
-                override fun onServiceResolved(info: NsdServiceInfo) {
-                    main.post {
-                        if (!stopped) {
-                            FoundServers.fromService(info.serviceName, hosts(info), info.port, info.attributes.orEmpty())
-                                ?.let { publish(FoundServers.add(servers, it)) }
-                        }
-                        done()
-                    }
+            override fun onServiceResolved(info: NsdServiceInfo) {
+                main.post { finished(ticket.token, info) }
+            }
+        }
+        // NsdManager may never call back (a service that went away mid-resolve
+        // on some versions): give up after a while and move on.
+        val giveUp = Runnable {
+            timeout = null
+            if (queue.timedOut(ticket.token)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    runCatching { nsd.stopServiceResolution(resolver) }
                 }
-            })
-        }.onFailure { done() }
+                resolveNext()
+            }
+        }
+        timeout = ticket.token to giveUp
+        main.postDelayed(giveUp, RESOLVE_TIMEOUT_MS)
+        runCatching { nsd.resolveService(ticket.item, resolver) }
+            .onFailure { finished(ticket.token, null) }
+    }
+
+    /** One resolve ended, with [info] when it succeeded. Runs on the main thread. */
+    private fun finished(token: Int, info: NsdServiceInfo?) {
+        timeout?.let { (t, r) ->
+            if (t == token) {
+                main.removeCallbacks(r)
+                timeout = null
+            }
+        }
+        if (!queue.finish(token)) {
+            // Lost meanwhile, timed out (the queue has moved on) or stopped.
+            if (!queue.resolving) resolveNext()
+            return
+        }
+        if (info != null) {
+            FoundServers.fromService(info.serviceName, hosts(info), info.port, info.attributes.orEmpty())
+                ?.let { publish(FoundServers.add(servers, it)) }
+        }
+        resolveNext()
     }
 
     private fun publish(list: List<FoundServer>) {
@@ -133,6 +159,9 @@ class ServerDiscovery(context: Context, private val onChange: (List<FoundServer>
     companion object {
         /** Services waiting to be resolved; a network full of adverts cannot grow it without end. */
         private const val MAX_PENDING = 32
+
+        /** How long a resolve may take before it is given up on. */
+        const val RESOLVE_TIMEOUT_MS = 10_000L
 
         /** Android 17's runtime permission for the local network (apps targeting API 37). */
         const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"

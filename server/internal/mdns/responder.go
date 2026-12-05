@@ -36,8 +36,12 @@ type responder struct {
 	once   sync.Once
 	wg     sync.WaitGroup
 
-	mu        sync.Mutex // the socket's multicast interface and lastMcast
+	mu        sync.Mutex // the socket's multicast interface, lastMcast and closing
 	lastMcast map[string]time.Time
+	// closing is set, under mu, as the goodbye goes out: after it nothing
+	// else is sent, so no announcement or reply can follow the goodbye with
+	// full TTLs and put the server back in caches.
+	closing bool
 }
 
 func (s *Service) listen(ifaces []lan.Iface) (*responder, error) {
@@ -131,10 +135,11 @@ func (r *responder) announce(goodbye bool) {
 	names, addrs, first := byIface(r.ifaces)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	select {
-	case <-r.done:
+	if r.closing {
 		return
-	default:
+	}
+	if goodbye {
+		r.closing = true
 	}
 	for _, n := range names {
 		if err := r.setIF(first[n]); err != nil {
@@ -158,7 +163,10 @@ func (r *responder) serve() {
 				return
 			default:
 			}
+			// The socket failed for good: hand that to the Service, which
+			// marks mDNS as not running so the next refresh starts it again.
 			r.svc.opt.Log.Warn("mDNS: read", "err", err)
+			go r.svc.died(r, err)
 			return
 		}
 		if n == len(buf) {
@@ -185,6 +193,9 @@ func (r *responder) handle(b []byte, src netip.AddrPort) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.closing {
+		return
+	}
 	if rp.via.IsValid() {
 		if err := r.setIF(rp.via); err != nil {
 			r.svc.opt.Log.Debug("mDNS: interface", "err", err)
@@ -249,8 +260,19 @@ func (r *responder) decide(b []byte, src netip.AddrPort, now time.Time) (reply, 
 	}
 	if legacy {
 		// A plain DNS resolver asking port 5353 directly (RFC 6762 section
-		// 6.7): its id and questions back, short TTLs, no cache-flush bits.
-		return reply{b: message{id: q.id, questions: q.questions, answers: answers, extra: extra}.encode(true), to: src}, true
+		// 6.7): its id and the question back, short TTLs, no cache-flush
+		// bits. Only the first question answered is echoed, never all of
+		// them: a query of compressed names, each a two byte pointer, would
+		// otherwise come back many times larger, written out in full, to a
+		// source address that may be forged.
+		var echo []question
+		for _, qq := range q.questions {
+			if r.ad.asks(qq) {
+				echo = []question{qq}
+				break
+			}
+		}
+		return reply{b: message{id: q.id, questions: echo, answers: answers, extra: extra}.encode(true), to: src}, true
 	}
 	return reply{b: message{answers: answers, extra: extra}.encode(false), to: src}, true
 }

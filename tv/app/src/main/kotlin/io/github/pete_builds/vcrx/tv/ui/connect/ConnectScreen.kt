@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,6 +47,9 @@ import kotlinx.coroutines.launch
 /** The contract's fixed product id in GET /api/v1/server, not a display name. */
 const val PRODUCT = "vcrx-media-server"
 const val API_VERSION = 1
+
+/** At most this many found servers are listed, so the address field and buttons stay in reach. */
+private const val MAX_SHOWN_SERVERS = 3
 
 class ConnectViewModel(private val graph: AppGraph) : ViewModel() {
     var address by mutableStateOf(graph.settings.serverUrl.orEmpty())
@@ -150,7 +155,13 @@ fun ConnectScreen() {
     val found = rememberFoundServers()
 
     Box(Modifier.fillMaxSize().padding(48.dp), contentAlignment = Alignment.Center) {
-        Column(Modifier.width(560.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        // Scrolls when the found servers, an error or a warning make it taller
+        // than the screen: moving focus with the D-pad brings the focused item
+        // into view, so the field and the buttons are always reachable.
+        Column(
+            Modifier.width(560.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
             Wordmark(height = 56.dp)
             Label(stringResource(R.string.tagline), style = MaterialTheme.typography.labelLarge, color = Gray)
             Text(
@@ -162,7 +173,7 @@ fun ConnectScreen() {
             if (found.isNotEmpty()) {
                 Label("Servers on this network", style = MaterialTheme.typography.labelLarge, color = Gray)
                 // One press fills in the address and connects, exactly as typing it would.
-                for (server in found) {
+                for (server in found.take(MAX_SHOWN_SERVERS)) {
                     BrandButton(
                         "${server.name} \u00b7 ${server.address}",
                         onClick = {

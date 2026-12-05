@@ -122,6 +122,23 @@ func (a advert) all(addrs []netip.Addr, goodbye bool) []record {
 	return append([]record{a.ptr(t(otherTTL)), a.srv(t(hostTTL)), a.txtRecord(t(otherTTL))}, a.aRecords(addrs, t(hostTTL))...)
 }
 
+// asks reports whether qq is a question this advert answers.
+func (a advert) asks(qq question) bool {
+	if qq.class != classIN && qq.class != classANY {
+		return false
+	}
+	anyType := qq.qtype == typeANY
+	switch {
+	case qq.name.equal(serviceName) && (anyType || qq.qtype == typePTR):
+		return true
+	case qq.name.equal(a.instance):
+		return anyType || qq.qtype == typeSRV || qq.qtype == typeTXT
+	case qq.name.equal(a.host):
+		return anyType || qq.qtype == typeA
+	}
+	return false
+}
+
 // answer is the reply to q from an asker on the interface whose addresses are
 // addrs: the records it asked for, plus the ones it will need next as
 // additional records (RFC 6763 section 12). ok is false when nothing asked is

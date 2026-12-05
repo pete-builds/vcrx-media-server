@@ -93,6 +93,7 @@ type Service struct {
 	group         netip.AddrPort
 	allowLoopback bool
 	announceGap   time.Duration
+	onDied        func() // called, under mu, once died has dropped a responder
 }
 
 // New makes a Service that is off; Start turns it on unless it was turned
@@ -272,6 +273,9 @@ func (s *Service) applyLocked(enabled bool) (err error) {
 	}
 	ifaces, err := s.ifaces()
 	if err != nil {
+		// No home interface left to advertise on: the old responder must not
+		// go on advertising the addresses it had.
+		s.stopLocked()
 		return &UnavailableError{Msg: err.Error() + "."}
 	}
 	if s.run != nil && lan.SameIfaces(s.run.ifaces, ifaces) {
@@ -287,6 +291,24 @@ func (s *Service) applyLocked(enabled bool) (err error) {
 	s.run = r
 	r.start()
 	return nil
+}
+
+// died is called, on a goroutine of its own, when r's socket fails for good
+// outside a shutdown. It takes s.mu, which close (holding s.mu) never waits
+// on, since this goroutine is not one close waits for. If r is still the
+// running responder it is closed and dropped, and lastErr says why, so
+// Settings shows mDNS as not running and the next refresh starts it again.
+func (s *Service) died(r *responder, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run != r {
+		return
+	}
+	s.stopLocked()
+	s.lastErr = fmt.Sprintf("Finding the server on the network stopped: the socket failed (%v). It will be tried again.", err)
+	if s.onDied != nil {
+		s.onDied()
+	}
 }
 
 func (s *Service) stopLocked() {
